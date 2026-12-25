@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/huanglvjing/onewrite/security/advisories/new
+    about: Report authorization, tenant isolation, or security issues privately.
+  - name: Documentation & FAQ
+    url: https://github.com/huanglvjing/onewrite/blob/main/docs/guide/faq.md
+    about: Check scope boundaries, L1-L3 frontend tiers, and error codes before opening an issue.

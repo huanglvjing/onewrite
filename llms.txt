@@ -1,0 +1,37 @@
+# OneWrite
+
+> A zero-dependency write shell for SQLite apps and a conflict-aware autosave reconciler for React.
+
+OneWrite (`@onewrite/*`, v0.1.0, pure ESM, MIT) splits into two independent zero-dependency halves. On the write side (`@onewrite/core`, `@onewrite/sqlite`, `@onewrite/testing`), it provides a synchronous Unit-of-Work execution shell for single-process SQLite runtimes (Electron/Tauri main processes, local CLI/AI agent daemons, and single-instance Node.js >= 22.13 or Bun servers). On the read side (`@onewrite/reconciler`, `@onewrite/react`), it provides an entity-coordinated autosave draft reconciler, CJK IME composition protection, and monotonic read watermarks that work with any REST, GraphQL, tRPC, or IPC backend. OneWrite is not an ORM, does not build character-level CRDTs, and does not support Postgres, Prisma, multi-replica clusters, serverless functions, or Cloudflare D1 on the write side in v0.x.
+
+## Docs
+
+- [README](https://github.com/huanglvjing/onewrite/blob/main/README.md): Overview, deployment fit, non-goals, quick start, and AI code generation rules
+- [Getting Started (Frontend)](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/getting-started-frontend.md): React 18/19 autosave setup, L1-L3 backend protocol tiers, and TanStack Query v5 watermarks
+- [Getting Started (Backend)](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/getting-started-backend.md): Synchronous SQLite write shell, driver swapping, and physical trigger auditing
+- [Core Concepts](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/concepts.md): 12-step write lifecycle, 4x4 closed fact-folding algebra, dual-layer ledger, and EntityCoordinator
+- [Recipes](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/recipes.md): Cross-folder move, async prepare with version pinning, partial savepoint rollback, and tenant stream filtering
+- [Error Codes](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/errors.md): All 18 OneWriteError.Code values, 6 SqliteAuditorErrorCode values, and 4xx/5xx retry rules
+- [Comparison](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/comparison.md): Objective comparison with CDC, SQL triggers, ORM hooks, TanStack Query, Zero/LiveStore, and Yjs
+- [FAQ](https://github.com/huanglvjing/onewrite/blob/main/docs/guide/faq.md): Answers to common architectural, scope, IME, idempotency, and sizing questions
+
+## Packages
+
+- [@onewrite/core](https://github.com/huanglvjing/onewrite/blob/main/packages/core/README.md): Zero-dependency controlled write execution shell with dual-layer fact journal and three-stage rules (10.86 kB gzipped)
+- [@onewrite/sqlite](https://github.com/huanglvjing/onewrite/blob/main/packages/sqlite/README.md): Duck-typed synchronous SQLite Unit-of-Work driver and persistent idempotency store for node:sqlite, better-sqlite3, and bun:sqlite
+- [@onewrite/testing](https://github.com/huanglvjing/onewrite/blob/main/packages/testing/README.md): Dev/test FakeClock, SQLite TEMP TRIGGER physical ledger auditor, catalog verifier, and ESLint write-boundary rule
+- [@onewrite/reconciler](https://github.com/huanglvjing/onewrite/blob/main/packages/reconciler/README.md): Framework-agnostic per-row EntityCoordinator, E1-E12 field draft state machine, and WatermarkTracker (5.03 kB gzipped)
+- [@onewrite/react](https://github.com/huanglvjing/onewrite/blob/main/packages/react/README.md): React 18/19 hooks (OneWriteProvider, useSyncedField, useReconcilerSummary, useUnsavedGuard, useStreamInvalidation, createWatermarkedQueryFn)
+
+## Examples
+
+- [Virtual Grid Board (Stage 0 Vite Demo)](https://github.com/huanglvjing/onewrite/tree/main/examples/virtual-grid-board): 5,000-cell flyweight mount, multi-column row editing, concurrent AI neighbor updates, and conflict resolution
+- [Desktop Doc Workspace](https://github.com/huanglvjing/onewrite/tree/main/examples/desktop-doc-workspace): Multi-tenant SQLite workspace with cross-folder moves, derived folder counts, transactional audit logs, and Redis cache invalidation
+- [Executable README Snippets](https://github.com/huanglvjing/onewrite/tree/main/examples/readme-snippets): Vitest-verified code blocks appearing in README and package READMEs
+
+## Optional
+
+- [Full Single-File LLM Context (llms-full.txt)](https://github.com/huanglvjing/onewrite/blob/main/llms-full.txt): Complete concatenated reference for AI assistants
+- [Contributor Agent Guide (AGENTS.md)](https://github.com/huanglvjing/onewrite/blob/main/AGENTS.md): Repository commands, L0-L3 layer rules, and release gates
+- [README (Simplified Chinese)](https://github.com/huanglvjing/onewrite/blob/main/README.zh-CN.md): Full Chinese mirror of the main README
+- [Internal Design Specifications (Chinese)](https://github.com/huanglvjing/onewrite/blob/main/docs/design/README.md): Five-volume internal architecture and 38-scenario verification specifications

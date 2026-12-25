@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a reproducible bug in @onewrite/*
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected Package
+      options:
+        - "@onewrite/core"
+        - "@onewrite/sqlite"
+        - "@onewrite/testing"
+        - "@onewrite/reconciler"
+        - "@onewrite/react"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Package Version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime & Browser / OS
+      description: Node.js or Bun version, OS, and browser/WebView (for frontend issues).
+      placeholder: "Node.js v22.14.0 on macOS 15 / Safari 18.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: sqlite_driver
+    attributes:
+      label: SQLite Driver (if applicable)
+      options:
+        - "Not applicable (frontend only)"
+        - "node:sqlite (DatabaseSync)"
+        - "better-sqlite3"
+        - "bun:sqlite"
+        - "Other"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Paste a minimal runnable TypeScript snippet or link a reproduction repository.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Describe what you expected to happen and what actually happened (include error codes/stack traces).
+    validations:
+      required: true

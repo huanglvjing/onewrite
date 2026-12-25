@@ -1,0 +1,29 @@
+sequenceDiagram
+  autonumber
+  participant Caller as Caller (UI / Route / Agent)
+  participant Gate as Pre-Tx Gates & Prepare
+  participant Tx as Sync SQLite Tx (BEGIN IMMEDIATE)
+  participant Post as Post-Commit Dispatcher
+
+  Caller->>Gate: await ow.actions[name](rawInput, meta)
+  Gate->>Gate: 1. SystemState check (draining / maintenance / readonly)
+  Gate->>Gate: 2. requireOperationKey check & payloadHash(rawInput)
+  Gate->>Gate: 3. StandardSchemaV1 input validation
+  Gate->>Gate: 4. Fail-closed AccessPolicy & GuardRules
+  Gate->>Gate: 5. Tenant-scoped idempotency lookup & Singleflight
+  opt Action defines async prepare()
+    Gate->>Gate: 6. Unlocked prepare(prepCtx, input) + prepCtx.pin()
+  end
+  Gate->>Tx: 7. Enter synchronous transaction (no await allowed)
+  Tx->>Tx: Re-check findInTx & verify pinned versions
+  Tx->>Tx: Action.run(ctx) -> trackMutator -> 4x4 FactJournal
+  Tx->>Tx: AtomicRules: derive -> version -> audit -> outbox
+  Tx->>Tx: idempotencyStore.saveInTx & observer.onBeforeCommit
+  Tx-->>Post: COMMIT
+  Post->>Post: Advance seq & append scoped batch to 512-slot RingBuffer
+  par Immediate Effects
+    Post->>Post: Await immediate EffectRules & markEffectsDone
+    Post-->>Caller: Return MutationReceipt { data, epoch, seq, entityVersions }
+  and Coalesced Effects & Subscribers
+    Post--)Post: Leading 0ms + 16ms per-scope coalesced stream delivery
+  end

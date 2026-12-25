@@ -40,7 +40,7 @@
 | 工具包 | 版本选型 | 选型理由与工具链兼容性说明 |
 | :--- | :--- | :--- |
 | **`pnpm`** (`packageManager`) | `>= 10.0.0` | Monorepo 工作区与 `catalog:` 依赖版本统一管理 |
-| **`typescript`** | `^6.0.3` | **关键兼容决策**：TypeScript 7（Go 原生版 `tsgo`）移除了传统 JS 编程编译器 API（`ts.createProgram`），直接升至 `7.x` 会导致依赖该 API 的 `typescript-eslint`、`knip`、`attw` 与类型测试挂死。因此在根开发依赖中使用 **`typescript ^6.0.3`** 保障全套静态分析链路 100% 稳定运行（5 个核心包编译仅需 `< 1s`），可按需将 `@typescript/native` 作为可选 CLI 辅助验证 |
+| **`typescript`** | `^6.0.3` | **关键兼容决策**：TypeScript 7（Go 原生版 `tsgo`）移除了传统 JS 编程编译器 API（`ts.createProgram`），直接升至 `7.x` 会导致依赖该 API 的 `typescript-eslint`、`knip`、`attw` 与类型测试挂死。因此在根开发依赖中使用 **`typescript ^6.0.3`** 保障全套静态分析链路稳定运行（5 个核心包编译仅需 `< 1s`），可按需将 `@typescript/native` 作为可选 CLI 辅助验证 |
 | **`tsdown`** | `^0.23.12` | 基于 Rolldown / Oxc 输出纯 ESM 产物与 `.d.ts`（配合子包 `tsconfig.lib.json` 的 `isolatedDeclarations: true`） |
 | **`vitest`** + **`@vitest/coverage-v8`** | `^5.1.2` | 根 `vitest.config.ts` (`test.projects`) 统一承载单测、`--typecheck` 类型断言测试、覆盖率与 `vitest bench` |
 | **`fast-check`** | `^5.0.1` | 属性随机序列测试（覆盖合法/非法账本折叠序列、同行多列编辑与乱序回包） |

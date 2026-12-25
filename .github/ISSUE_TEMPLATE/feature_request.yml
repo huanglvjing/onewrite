@@ -1,0 +1,30 @@
+name: Feature Request
+description: Propose a focused capability aligned with OneWrite's scope
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - "Write side (@onewrite/core, @onewrite/sqlite, @onewrite/testing)"
+        - "Read side (@onewrite/reconciler, @onewrite/react)"
+        - "Documentation / Examples"
+        - "Future v1.1+ Adapter Proposal"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Concrete Problem & Use Case
+      description: Describe the real application problem you hit without this capability.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or Behavior
+      description: Sketch how callers would use it and verify it does not conflict with OneWrite's 5 non-goals.
+    validations:
+      required: true

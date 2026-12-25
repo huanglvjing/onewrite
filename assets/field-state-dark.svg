@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 300" width="920" height="300" fill="none" role="img" aria-label="OneWrite field state machine">
+  <defs>
+    <marker id="arr-fs-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+    </marker>
+  </defs>
+
+  <rect x="16" y="16" width="888" height="268" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+
+  <!-- clean -->
+  <rect x="44" y="114" width="128" height="62" rx="12" fill="#064E3B" stroke="#34D399" stroke-width="1.5" />
+  <text x="108" y="142" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">clean</text>
+  <text x="108" y="161" text-anchor="middle" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">0 machine instances</text>
+
+  <!-- composing -->
+  <rect x="240" y="34" width="154" height="56" rx="12" fill="#0C4A6E" stroke="#38BDF8" stroke-width="1.5" />
+  <text x="317" y="59" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">composing</text>
+  <text x="317" y="77" text-anchor="middle" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">CJK IME freeze</text>
+
+  <!-- dirty -->
+  <rect x="240" y="114" width="154" height="62" rx="12" fill="#78350F" stroke="#FBBF24" stroke-width="1.5" />
+  <text x="317" y="141" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">dirty</text>
+  <text x="317" y="160" text-anchor="middle" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">800ms debounce</text>
+
+  <!-- saving -->
+  <rect x="476" y="114" width="168" height="62" rx="12" fill="#0C4A6E" stroke="#38BDF8" stroke-width="1.5" />
+  <text x="560" y="141" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">saving</text>
+  <text x="560" y="160" text-anchor="middle" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">EntityCoordinator FIFO</text>
+
+  <!-- retrying -->
+  <rect x="476" y="210" width="168" height="54" rx="12" fill="#1E293B" stroke="#475569" />
+  <text x="560" y="234" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">retrying</text>
+  <text x="560" y="252" text-anchor="middle" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">5xx / network backoff</text>
+
+  <!-- conflict -->
+  <rect x="724" y="54" width="154" height="64" rx="12" fill="#7F1D1D" stroke="#F87171" stroke-width="1.5" />
+  <text x="801" y="81" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">conflict</text>
+  <text x="801" y="100" text-anchor="middle" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Same-column diverged</text>
+
+  <!-- error -->
+  <rect x="724" y="172" width="154" height="64" rx="12" fill="#1E293B" stroke="#F87171" stroke-width="1.5" />
+  <text x="801" y="199" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">error</text>
+  <text x="801" y="218" text-anchor="middle" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">4xx or retries exhausted</text>
+
+  <!-- Transitions -->
+  <line x1="172" y1="145" x2="236" y2="145" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+  <text x="204" y="137" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">edit()</text>
+
+  <line x1="317" y1="114" x2="317" y2="94" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+  <line x1="340" y1="90" x2="340" y2="110" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+
+  <line x1="394" y1="145" x2="472" y2="145" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+  <text x="433" y="137" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">flush</text>
+
+  <path d="M 560 114 C 560 18, 108 18, 108 110" stroke="#34D399" stroke-width="1.5" fill="none" marker-end="url(#arr-fs-dark)" />
+  <text x="515" y="42" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">onSave ok / sibling auto-rebase (&lt;=3)</text>
+
+  <line x1="560" y1="176" x2="560" y2="206" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+  <line x1="644" y1="130" x2="720" y2="92" stroke="#F87171" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+  <line x1="644" y1="162" x2="720" y2="196" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-fs-dark)" />
+</svg>

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" fill="none" role="img" aria-label="OneWrite write action lifecycle">
+  <defs>
+    <marker id="arr-lc-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+    </marker>
+  </defs>
+
+  <rect x="16" y="16" width="288" height="328" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+  <text x="34" y="44" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">1. PRE-LOCK GATES (Async OK)</text>
+  <rect x="34" y="60" width="252" height="40" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="46" y="84" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">1. SystemState &amp; payloadHash(raw)</text>
+  <rect x="34" y="110" width="252" height="40" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="46" y="134" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">2. StandardSchemaV1 validate</text>
+  <rect x="34" y="160" width="252" height="40" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="46" y="184" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">3. Fail-closed Access &amp; Guards</text>
+  <rect x="34" y="210" width="252" height="40" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="46" y="234" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">4. Scoped Idempotency &amp; Singleflight</text>
+  <rect x="34" y="260" width="252" height="58" rx="8" fill="#1E293B" stroke="#475569" stroke-dasharray="4 3" />
+  <text x="46" y="284" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">5. Optional prepare(prepCtx)</text>
+  <text x="46" y="304" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">External I/O + prepCtx.pin() versions</text>
+
+  <rect x="336" y="16" width="296" height="328" rx="14" fill="#0C4A6E" stroke="#38BDF8" stroke-width="1.5" />
+  <text x="354" y="44" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">2. SYNC SQLITE TX (No await)</text>
+  <rect x="354" y="60" width="260" height="40" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="366" y="84" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">6. BEGIN IMMEDIATE + findInTx/pin</text>
+  <rect x="354" y="110" width="260" height="48" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="366" y="132" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">7. Action.run(ctx.mutators)</text>
+  <text x="366" y="148" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">4x4 FactJournal + Undo-Log SAVEPOINT</text>
+  <rect x="354" y="168" width="260" height="58" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="366" y="190" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">8. Four-Phase AtomicRules</text>
+  <text x="366" y="210" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">derive -&gt; version -&gt; audit -&gt; outbox</text>
+  <rect x="354" y="236" width="260" height="40" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="366" y="260" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">9. saveInTx &amp; onBeforeCommit</text>
+  <rect x="354" y="286" width="260" height="36" rx="8" fill="#064E3B" stroke="#34D399" />
+  <text x="484" y="309" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">10. COMMIT</text>
+
+  <rect x="664" y="16" width="280" height="328" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+  <text x="682" y="44" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">3. POST-COMMIT DISPATCH</text>
+  <rect x="682" y="64" width="244" height="52" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="694" y="86" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">11. seq++ &amp; 512-slot RingBuffer</text>
+  <text x="694" y="104" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Strips detail · folds &gt;64 to WILDCARD</text>
+
+  <rect x="682" y="134" width="244" height="68" rx="8" fill="#78350F" stroke="#FBBF24" />
+  <text x="694" y="156" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">12a. Immediate EffectRules</text>
+  <text x="694" y="175" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Awaited before returning Receipt</text>
+  <text x="694" y="191" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">markEffectsDone() -&gt; Receipt</text>
+
+  <rect x="682" y="220" width="244" height="76" rx="8" fill="#1E293B" stroke="#475569" />
+  <text x="694" y="242" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">12b. Coalesced Stream &amp; Rules</text>
+  <text x="694" y="261" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Leading 0ms + 16ms per-scope window</text>
+  <text x="694" y="279" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Isolated subscriber fault cabins</text>
+
+  <line x1="304" y1="180" x2="332" y2="180" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arr-lc-dark)" />
+  <line x1="632" y1="180" x2="660" y2="180" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arr-lc-dark)" />
+</svg>

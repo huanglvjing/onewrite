@@ -1,0 +1,24 @@
+flowchart LR
+  subgraph WriteSide["Write Side (Single-Process SQLite)"]
+    Callers["UI IPC / HTTP Route / AI Agent"]
+    Core["@onewrite/core\nGates -> Sync Tx -> 4-Phase AtomicRules\n-> Post-Commit EffectRules"]
+    Sqlite["@onewrite/sqlite\nnode:sqlite / better-sqlite3 / bun:sqlite\n+ Idempotency Store"]
+    Testing["@onewrite/testing\nTEMP TRIGGER Auditor + FakeClock\n+ Catalog Verifier + ESLint Rule"]
+    Callers -->|"await ow.actions[name](input, meta)"| Core
+    Core <-->|"BEGIN IMMEDIATE / SAVEPOINT"| Sqlite
+    Testing -.->|"onBeforeCommit verification"| Sqlite
+  end
+
+  subgraph Bridge["Optional Wire Protocol (Zero Direct Coupling)"]
+    Wire["ChangeStreamPacket { epoch, scopeId, fromSeq, toSeq }\nReadEnvelope { epoch, seq, data }\nentityVersion + REVISION_CONFLICT"]
+  end
+
+  subgraph ReadSide["Read Side (Works with Any Backend)"]
+    Reconciler["@onewrite/reconciler\nReconcilerStore + EntityCoordinator\n+ FieldStateMachine + WatermarkTracker"]
+    ReactPkg["@onewrite/react\nOneWriteProvider + useSyncedField\n+ useReconcilerSummary + useUnsavedGuard"]
+    ReactPkg <-->|"useSyncExternalStore"| Reconciler
+  end
+
+  Core -.->|"subscribe / readEnvelope"| Wire
+  Wire -.->|"applyStreamPacket / reconcileRead"| Reconciler
+  ReactPkg -.->|"onSave({ value, expectedVersion })"| Callers

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" fill="none" role="img" aria-label="OneWrite architecture diagram">
+  <defs>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+    </marker>
+  </defs>
+
+  <!-- Write Side Panel -->
+  <rect x="16" y="16" width="320" height="368" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+  <text x="34" y="44" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">WRITE SIDE (Single-Process SQLite)</text>
+
+  <rect x="34" y="62" width="284" height="54" rx="10" fill="#1E293B" stroke="#475569" />
+  <text x="50" y="85" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700">Callers: IPC / HTTP Route / AI Agent</text>
+  <text x="50" y="104" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">await ow.actions[name](input, meta)</text>
+
+  <rect x="34" y="138" width="284" height="78" rx="10" fill="#0C4A6E" stroke="#38BDF8" stroke-width="1.5" />
+  <text x="50" y="162" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">@onewrite/core</text>
+  <text x="50" y="182" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">Gates -&gt; Sync Tx -&gt; 4x4 FactJournal</text>
+  <text x="50" y="200" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">4-Phase AtomicRules -&gt; Post-Commit Effects</text>
+
+  <rect x="34" y="238" width="284" height="58" rx="10" fill="#1E293B" stroke="#475569" />
+  <text x="50" y="261" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">@onewrite/sqlite</text>
+  <text x="50" y="281" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">node:sqlite · better-sqlite3 · bun:sqlite</text>
+
+  <rect x="34" y="312" width="284" height="54" rx="10" fill="#1E293B" stroke="#475569" stroke-dasharray="4 3" />
+  <text x="50" y="334" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">@onewrite/testing (Dev/Test)</text>
+  <text x="50" y="352" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">TEMP TRIGGER Auditor · FakeClock · ESLint</text>
+
+  <line x1="176" y1="116" x2="176" y2="134" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arrow-dark)" />
+  <line x1="176" y1="216" x2="176" y2="234" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arrow-dark)" />
+
+  <!-- Center Optional Wire Bridge -->
+  <rect x="368" y="106" width="224" height="188" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" stroke-dasharray="6 4" />
+  <text x="480" y="134" text-anchor="middle" fill="#FBBF24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">OPTIONAL WIRE PROTOCOL</text>
+  <text x="480" y="152" text-anchor="middle" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">(Zero package coupling)</text>
+
+  <rect x="384" y="168" width="192" height="34" rx="6" fill="#1E293B" stroke="#475569" />
+  <text x="480" y="189" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">ChangeStreamPacket</text>
+
+  <rect x="384" y="210" width="192" height="34" rx="6" fill="#1E293B" stroke="#475569" />
+  <text x="480" y="231" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">ReadEnvelope {epoch, seq}</text>
+
+  <rect x="384" y="252" width="192" height="28" rx="6" fill="#1E293B" stroke="#475569" />
+  <text x="480" y="270" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">entityVersion + 409 snapshot</text>
+
+  <line x1="318" y1="185" x2="380" y2="185" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-dark)" />
+  <line x1="576" y1="185" x2="638" y2="185" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-dark)" />
+  <path d="M 642 90 L 322 90" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-dark)" />
+  <text x="480" y="82" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">onSave({ value, expectedVersion })</text>
+
+  <!-- Read Side Panel -->
+  <rect x="624" y="16" width="320" height="368" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+  <text x="642" y="44" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700">READ SIDE (Works with Any Backend)</text>
+
+  <rect x="642" y="64" width="284" height="82" rx="10" fill="#1E293B" stroke="#475569" />
+  <text x="658" y="88" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">@onewrite/react</text>
+  <text x="658" y="108" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">OneWriteProvider · useSyncedField</text>
+  <text x="658" y="126" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">useReconcilerSummary · useUnsavedGuard</text>
+
+  <rect x="642" y="168" width="284" height="114" rx="10" fill="#064E3B" stroke="#34D399" stroke-width="1.5" />
+  <text x="658" y="192" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">@onewrite/reconciler</text>
+  <text x="658" y="214" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">• ReconcilerStore (0 machines when clean)</text>
+  <text x="658" y="234" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">• EntityCoordinator (per-row FIFO saves)</text>
+  <text x="658" y="254" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">• FieldStateMachine (IME &amp; rebase guard)</text>
+  <text x="658" y="272" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">• WatermarkTracker (monotonic cachedSeq)</text>
+
+  <rect x="642" y="304" width="284" height="62" rx="10" fill="#1E293B" stroke="#475569" />
+  <text x="658" y="328" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700">Compatible Backends (L1 / L2 / L3)</text>
+  <text x="658" y="348" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">REST · GraphQL · tRPC · Electron IPC · OneWrite</text>
+
+  <line x1="784" y1="146" x2="784" y2="164" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arrow-dark)" />
+</svg>

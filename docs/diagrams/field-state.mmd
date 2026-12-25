@@ -1,0 +1,20 @@
+stateDiagram-v2
+  [*] --> clean
+  clean --> dirty: edit(val) [val != baseValue]
+  clean --> composing: compositionStart()
+  composing --> dirty: compositionEnd(finalVal) [finalVal != baseValue]
+  composing --> clean: compositionEnd(finalVal) [finalVal == baseValue]
+  dirty --> composing: compositionStart() (cancels debounce)
+  dirty --> clean: edit(baseValue) or matching remote snapshot
+  dirty --> conflict: remote snapshot modifies same column
+  dirty --> saving: debounce / flush() via EntityCoordinator FIFO queue
+  saving --> clean: onSave ok (or deferredCanonical while focused)
+  saving --> saving: sibling-column REVISION_CONFLICT (auto-rebase <= 3)
+  saving --> retrying: transient network / 5xx error (backoff <= maxRetries)
+  retrying --> saving: retry timer fires
+  retrying --> dirty: new edit() cancels retry timer
+  saving --> conflict: same-column REVISION_CONFLICT with remoteValue
+  saving --> error: deterministic 4xx / exhausted retries or rebases
+  conflict --> clean: acceptRemote()
+  conflict --> saving: forceOverwrite() / resolveConflict(val)
+  error --> dirty: edit(nextVal)
