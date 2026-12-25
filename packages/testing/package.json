@@ -1,0 +1,36 @@
+{
+  "name": "@onewrite/testing",
+  "version": "0.1.0",
+  "description": "Deterministic FakeClock, SQLite TEMP TRIGGER physical ledger auditor, Action catalog verifier, and ESLint architectural boundary rule for OneWrite.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
+  },
+  "dependencies": {
+    "@onewrite/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@onewrite/sqlite": "workspace:*",
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "zod": "catalog:"
+  }
+}
