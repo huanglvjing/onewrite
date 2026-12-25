@@ -58,3 +58,13 @@ Before opening a pull request, ensure every gate passes locally:
 - [ ] New behavior or bug fixes include unit, property (`fast-check`), or `TEMP TRIGGER` auditor tests.
 - [ ] Documentation snippets in `README.md` / `packages/*/README.md` remain in sync with `examples/readme-snippets`.
 - [ ] `pnpm docs:llms` has been run if any user-facing documentation changed.
+
+---
+
+## 5. Automated Versioning & npm Releases
+
+Releases are automated through **Changesets** and [`.github/workflows/release.yml`](./.github/workflows/release.yml):
+
+1. **Record a change**: Run `pnpm changeset` in your feature branch, select the modified `@onewrite/*` packages and semver bump (`patch` / `minor` / `major`), and commit the generated `.changeset/*.md` file.
+2. **Automated Version PR**: When merged into `main`, GitHub Actions runs `pnpm run ci:version` (`changeset version && pnpm run docs:llms`) and opens/updates a **`chore(release): version packages`** Pull Request updating `package.json` versions, per-package `CHANGELOG.md` files, and `llms-full.txt`.
+3. **Automated npm Publish & GitHub Releases**: Merging that Version PR into `main` triggers `pnpm run ci:publish` (`pnpm run check:release && changeset publish`), publishing updated packages to npm with SLSA Provenance (`NPM_CONFIG_PROVENANCE=true`), pushing Git tags, and creating GitHub Releases.

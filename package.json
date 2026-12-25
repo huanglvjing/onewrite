@@ -30,6 +30,9 @@
     "pubcheck": "pnpm -r --filter './packages/*' exec publint && pnpm -r --filter './packages/*' exec attw --pack . --profile esm-only",
     "size": "size-limit",
     "changeset": "changeset",
+    "ci:version": "changeset version && pnpm run docs:llms",
+    "ci:publish": "pnpm run check:release && changeset publish",
+    "release:local": "pnpm run check:release && changeset publish && git push --follow-tags",
     "docs:llms": "node scripts/build-llms-full.mjs",
     "check:dev": "pnpm run build && pnpm run typecheck && pnpm run lint:dev && pnpm run test",
     "check:release": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run test:coverage && pnpm run pubcheck && pnpm run size"
