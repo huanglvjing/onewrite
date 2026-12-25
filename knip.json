@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": ["**/dist/**", "**/coverage/**"],
+  "workspaces": {
+    ".": {
+      "entry": ["tsdown.shared.ts", "vitest.config.ts"],
+      "project": ["*.{ts,mjs}"]
+    },
+    "packages/*": {
+      "entry": ["src/index.ts!", "tsdown.config.ts", "test/**/*.{test,bench,test-d}.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]
+    },
+    "examples/*": {
+      "entry": ["src/index.ts!", "src/index.tsx!", "test/**/*.test.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]
+    }
+  },
+  "ignoreDependencies": ["@size-limit/preset-small-lib"]
+}
