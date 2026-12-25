@@ -2,14 +2,12 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.svg" />
-    <img alt="OneWrite logo" src="./assets/logo-light.svg" width="280" />
+    <img alt="OneWrite" src="./assets/logo-light.svg" width="280" />
   </picture>
 </p>
 
-<h1 align="center">OneWrite</h1>
-
 <p align="center">
-  A zero-dependency write shell for SQLite apps and a conflict-aware autosave reconciler for React.<br />
+  <strong>A zero-dependency write shell for SQLite apps and a conflict-aware autosave reconciler for React.</strong><br />
   面向 SQLite 应用的零依赖写操作受控执行壳，以及面向 React 的冲突感知自动保存调和器。
 </p>
 

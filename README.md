@@ -2,14 +2,12 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.svg" />
-    <img alt="OneWrite logo" src="./assets/logo-light.svg" width="280" />
+    <img alt="OneWrite" src="./assets/logo-light.svg" width="280" />
   </picture>
 </p>
 
-<h1 align="center">OneWrite</h1>
-
 <p align="center">
-  A zero-dependency write shell for SQLite apps and a conflict-aware autosave reconciler for React.
+  <strong>A zero-dependency write shell for SQLite apps and a conflict-aware autosave reconciler for React.</strong>
 </p>
 
 <p align="center">
