@@ -1,36 +1,60 @@
-const FNV_OFFSET_A = 0xcbf29ce484222325n;
-const FNV_OFFSET_B = 0x84222325cbf29ce4n;
-const FNV_PRIME = 0x100000001b3n;
-const MASK_64 = 0xffffffffffffffffn;
+import { OneWriteError } from "./errors.ts";
+
+const FNV32_A = 0x811c9dc5;
+const FNV32_B = 0x9e3779b9;
+const FNV32_C = 0x85ebca6b;
+const FNV32_D = 0xc2b2ae35;
+const FNV32_PRIME = 0x01000193;
 
 const encoder: TextEncoder = new TextEncoder();
 
 export function computePayloadHash(rawInput: unknown): string {
-  let h1 = FNV_OFFSET_A;
-  let h2 = FNV_OFFSET_B;
+  return hashWithAncestors(rawInput, new Set<object>());
+}
 
-  const writeByte = (b: number): void => {
-    const big = BigInt(b & 0xff);
-    h1 = ((h1 ^ big) * FNV_PRIME) & MASK_64;
-    h2 = ((h2 * FNV_PRIME) ^ big) & MASK_64;
+function hashWithAncestors(rawInput: unknown, ancestors: Set<object>): string {
+  let a = FNV32_A;
+  let b = FNV32_B;
+  let c = FNV32_C;
+  let d = FNV32_D;
+
+  const mixWord = (w: number): void => {
+    a = Math.imul(a ^ w, FNV32_PRIME);
+    b = Math.imul(b ^ ((w >>> 8) | (w << 24)), FNV32_PRIME);
+    c = Math.imul(c ^ ((w >>> 16) | (w << 16)), FNV32_C);
+    d = Math.imul(d ^ ((w >>> 24) | (w << 8)), FNV32_D);
+  };
+
+  const writeByte = (byteVal: number): void => {
+    mixWord(byteVal & 0xff);
   };
 
   const writeUint32 = (n: number): void => {
-    writeByte(n);
-    writeByte(n >>> 8);
-    writeByte(n >>> 16);
-    writeByte(n >>> 24);
+    mixWord(n >>> 0);
   };
 
   const writeBytes = (bytes: Uint8Array): void => {
-    writeUint32(bytes.length);
-    for (let i = 0; i < bytes.length; i++) {
+    const len = bytes.length;
+    writeUint32(len);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, len);
+    const wordEnd = len - (len & 3);
+    for (let i = 0; i < wordEnd; i += 4) {
+      mixWord(view.getUint32(i, true));
+    }
+    for (let i = wordEnd; i < len; i++) {
       writeByte(bytes[i]!);
     }
   };
 
   const writeString = (str: string): void => {
     writeBytes(encoder.encode(str));
+  };
+
+  const enterObject = (obj: object): void => {
+    if (ancestors.has(obj)) {
+      throw OneWriteError.validationError("Circular reference detected in action input payload.");
+    }
+    ancestors.add(obj);
   };
 
   const feed = (value: unknown): void => {
@@ -61,7 +85,7 @@ export function computePayloadHash(rawInput: unknown): string {
       case "object": {
         if (value instanceof Date) {
           writeByte(0x08);
-          writeString(value.toISOString());
+          writeString(Number.isNaN(value.getTime()) ? "InvalidDate" : value.toISOString());
           return;
         }
         if (value instanceof Uint8Array) {
@@ -69,21 +93,55 @@ export function computePayloadHash(rawInput: unknown): string {
           writeBytes(value);
           return;
         }
-        if (Array.isArray(value)) {
-          writeByte(0x0a);
-          writeUint32(value.length);
-          for (let i = 0; i < value.length; i++) feed(value[i]);
-          return;
-        }
-        writeByte(0x0b);
-        const obj = value as Record<string, unknown>;
-        const keys = Object.keys(obj)
-          .filter((k) => obj[k] !== undefined)
-          .sort();
-        writeUint32(keys.length);
-        for (const k of keys) {
-          writeString(k);
-          feed(obj[k]);
+        enterObject(value);
+        try {
+          if (Array.isArray(value)) {
+            writeByte(0x0a);
+            writeUint32(value.length);
+            for (let i = 0; i < value.length; i++) {
+              feed(value[i]);
+            }
+            return;
+          }
+          if (value instanceof Map) {
+            writeByte(0x0c);
+            const pairs: Array<readonly [string, string]> = [];
+            for (const [mk, mv] of value.entries()) {
+              pairs.push([hashWithAncestors(mk, ancestors), hashWithAncestors(mv, ancestors)]);
+            }
+            pairs.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0));
+            writeUint32(pairs.length);
+            for (const [hk, hv] of pairs) {
+              writeString(hk);
+              writeString(hv);
+            }
+            return;
+          }
+          if (value instanceof Set) {
+            writeByte(0x0d);
+            const itemHashes: string[] = [];
+            for (const item of value.values()) {
+              itemHashes.push(hashWithAncestors(item, ancestors));
+            }
+            itemHashes.sort();
+            writeUint32(itemHashes.length);
+            for (const ih of itemHashes) {
+              writeString(ih);
+            }
+            return;
+          }
+          writeByte(0x0b);
+          const obj = value as Record<string, unknown>;
+          const keys = Object.keys(obj)
+            .filter((k) => obj[k] !== undefined)
+            .sort();
+          writeUint32(keys.length);
+          for (const k of keys) {
+            writeString(k);
+            feed(obj[k]);
+          }
+        } finally {
+          ancestors.delete(value);
         }
         return;
       }
@@ -94,5 +152,6 @@ export function computePayloadHash(rawInput: unknown): string {
   };
 
   feed(rawInput);
-  return `${h1.toString(16).padStart(16, "0")}${h2.toString(16).padStart(16, "0")}`;
+  const hex32 = (n: number): string => (n >>> 0).toString(16).padStart(8, "0");
+  return `${hex32(a)}${hex32(b)}${hex32(c)}${hex32(d)}`;
 }

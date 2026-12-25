@@ -13,9 +13,11 @@ export {
 export { createFakeClock, type FakeClock } from "./fake-clock.ts";
 export {
   attachSqliteAuditor,
+  SqliteAuditorError,
   type AuditableSqlStatement,
   type AuditableSqliteDb,
   type AuditedTableMapping,
+  type SqliteAuditorErrorCode,
   type SqliteAuditorHandle,
   type SqliteAuditorOptions,
 } from "./sqlite-auditor.ts";

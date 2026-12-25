@@ -2,7 +2,7 @@ import { BatchCoalescer } from "./coalescer.ts";
 import { decodeStructured, encodeStructured } from "./codec.ts";
 import { DEFAULT_SCOPE_ID, resolveCoreLimits } from "./config.ts";
 import { defaultCoreEnv } from "./env.ts";
-import { assertSync, errConfig, OneWriteError } from "./errors.ts";
+import { assertSync, errConfig, isPromiseLike, OneWriteError } from "./errors.ts";
 import { computePayloadHash } from "./hash.ts";
 import {
   type CommittedBatchImpl,
@@ -44,13 +44,21 @@ import type {
   SavepointRunner,
   StandardSchemaV1,
   StoredIdempotencyRecord,
+  StreamSubscribeOptions,
   SystemState,
 } from "./types.ts";
+
+const IDEMPOTENCY_CONFLICT_SENTINEL: unique symbol = Symbol("onewrite.idempotency.conflict");
 
 interface PinnedResourceVersion {
   readonly resource: ResourceDescriptor<string, any, any>;
   readonly key: unknown;
   readonly expectedVersion: number;
+}
+
+interface StreamSubscriberEntry {
+  readonly listener: (packet: ChangeStreamPacket) => void;
+  readonly scopeId: string | undefined;
 }
 
 function formatIssues(issues: readonly StandardSchemaV1.Issue[]): string {
@@ -142,20 +150,44 @@ export function createOneWrite<
   const drainWaiters: Set<() => void> = new Set();
 
   const ringBuffer = new CommitRingBuffer<CommittedBatchImpl>(limits.ringBufferCapacity);
-  const streamSubscribers: Set<(packet: ChangeStreamPacket) => void> = new Set();
+  const streamSubscribers: Set<StreamSubscriberEntry> = new Set();
   const singleflight = new CompositeSingleflight();
 
-  const streamCoalescer = new BatchCoalescer<CommittedBatchImpl>(
-    limits.defaultCoalesceWindowMs,
-    env,
-    mergeCommittedBatches,
-    async (batch) => {
-      if (streamSubscribers.size === 0) return;
-      const packet = batch.toWirePacket();
-      if (packet.changes.length === 0) return;
-      for (const sub of streamSubscribers) sub(packet);
+  // 按 scopeId 分桶合流推送：单租户包绝不跨租户混合，且单个监听器同步/异步抛错均被独立隔离
+  const streamCoalescersByScope: Map<string, BatchCoalescer<CommittedBatchImpl>> = new Map();
+
+  const getOrCreateStreamCoalescer = (targetScopeId: string): BatchCoalescer<CommittedBatchImpl> => {
+    let coalescer = streamCoalescersByScope.get(targetScopeId);
+    if (!coalescer) {
+      coalescer = new BatchCoalescer<CommittedBatchImpl>(
+        limits.defaultCoalesceWindowMs,
+        env,
+        mergeCommittedBatches,
+        async (batch) => {
+          if (streamSubscribers.size === 0) return;
+          const packet = batch.toWirePacket();
+          if (packet.changes.length === 0) return;
+          for (const entry of [...streamSubscribers]) {
+            if (entry.scopeId !== undefined && entry.scopeId !== packet.scopeId) {
+              continue;
+            }
+            try {
+              const maybePromise = entry.listener(packet) as unknown;
+              if (isPromiseLike(maybePromise)) {
+                void Promise.resolve(maybePromise).catch((subErr: unknown) => {
+                  config.observer?.onSubscriberError?.({ error: subErr, packet });
+                });
+              }
+            } catch (subErr: unknown) {
+              config.observer?.onSubscriberError?.({ error: subErr, packet });
+            }
+          }
+        }
+      );
+      streamCoalescersByScope.set(targetScopeId, coalescer);
     }
-  );
+    return coalescer;
+  };
 
   const coalescedRuleEntries: Array<{
     readonly rule: EffectRuleSpec<TActor>;
@@ -195,7 +227,10 @@ export function createOneWrite<
     mode: ExecutionMode
   ): void => {
     for (const guard of guards) {
-      assertSync(guard.check({ actionName, input: parsedInput, actor, mode }), `guard("${guard.id}")`);
+      assertSync(
+        guard.check({ actionName, input: parsedInput, actor, mode }),
+        `guard("${guard.id}")`
+      );
     }
   };
 
@@ -286,6 +321,7 @@ export function createOneWrite<
   };
 
   const buildActionContext = (
+    rootActionName: string,
     tx: TRawTx,
     runSavepoint: SavepointRunner<TRawTx>,
     journal: TransactionJournal,
@@ -308,7 +344,7 @@ export function createOneWrite<
               const subCtx =
                 nestedTx === tx
                   ? ctx
-                  : buildActionContext(nestedTx, runSavepoint, journal, actor, mode);
+                  : buildActionContext(rootActionName, nestedTx, runSavepoint, journal, actor, mode);
               return assertSync(fn(subCtx), "ctx.checkpoint");
             }),
             "driver.runSavepoint"
@@ -317,7 +353,24 @@ export function createOneWrite<
           return result;
         } catch (err: unknown) {
           for (const rb of journal.rollbackSp()) {
-            void rb();
+            try {
+              const maybeAsync = rb();
+              if (isPromiseLike(maybeAsync)) {
+                void Promise.resolve(maybeAsync).catch((rbErr: unknown) => {
+                  config.observer?.onRollbackError?.({
+                    actionName: rootActionName,
+                    scope: "checkpoint",
+                    error: rbErr,
+                  });
+                });
+              }
+            } catch (rbErr: unknown) {
+              config.observer?.onRollbackError?.({
+                actionName: rootActionName,
+                scope: "checkpoint",
+                error: rbErr,
+              });
+            }
           }
           throw err;
         }
@@ -338,7 +391,10 @@ export function createOneWrite<
         runGuardsSync(subName, parsedSubInput, actor, mode);
 
         return ctx.checkpoint((subCtx) =>
-          assertSync(subBlueprint.spec.run(subCtx, parsedSubInput, undefined), `invoke("${subName}")`)
+          assertSync(
+            subBlueprint.spec.run(subCtx, parsedSubInput, undefined),
+            `invoke("${subName}")`
+          )
         );
       },
     };
@@ -351,7 +407,6 @@ export function createOneWrite<
     rawInput: TIn,
     meta: ActionCallMeta<TActor>
   ): Promise<MutationReceipt<TOut>> => {
-    // 1. System state checks
     if (isDraining) {
       throw new OneWriteError("DRAINING", "Instance is draining and rejecting new write actions.");
     }
@@ -370,7 +425,6 @@ export function createOneWrite<
     const operationKey = meta.operationKey;
 
     try {
-      // 2. requireOperationKey & raw-input payloadHash BEFORE schema transform
       if (blueprint.spec.requireOperationKey && (!operationKey || operationKey.length === 0)) {
         throw OneWriteError.validationError(
           `Action "${actionName}" requires a non-empty meta.operationKey.`
@@ -379,10 +433,8 @@ export function createOneWrite<
       const payloadHash = operationKey ? computePayloadHash(rawInput) : "";
       const compositeKey = operationKey ? `${scopeId}::${actionName}::${operationKey}` : "";
 
-      // 3. StandardSchemaV1 input validation
       const parsedInput = await validateAsyncSchema(blueprint.spec.input, rawInput);
 
-      // 4. Fail-Closed AccessPolicy & GuardRules (receive validated parsedInput)
       evaluateAccessPolicy(actionName, blueprint.spec.access, actor, parsedInput);
       runGuardsSync(actionName, parsedInput, actor, mode);
 
@@ -394,7 +446,6 @@ export function createOneWrite<
       };
 
       const executeCoreFlow = async (): Promise<MutationReceipt<TOut>> => {
-        // 5. Lockless persistent idempotency fast-check
         if (operationKey && config.idempotencyStore) {
           const fastHit = config.idempotencyStore.find(compositeKey, env.now());
           if (fastHit !== undefined) {
@@ -402,7 +453,6 @@ export function createOneWrite<
           }
         }
 
-        // 6. Optional lockless async prepare + version pinning
         let preparedValue: unknown = undefined;
         let pins: readonly PinnedResourceVersion[] = [];
         if (typeof blueprint.spec.prepare === "function") {
@@ -417,13 +467,18 @@ export function createOneWrite<
           pins = prepOut.pins;
         }
 
-        // Check whether any active AtomicRule requires exact entries (disallowing bulk summary upgrade)
-        const requiresExactEntries = atomicRules.some(
-          (r) => !r.skipInModes?.includes(mode) && !r.allowBulkSummary
-        );
+        // 按资源粒度判定是否允许超阈值降级为批量摘要：仅当存在监听该资源且未开启 allowBulkSummary 的活跃规则时禁止降级
+        const exactRequiredRes = new Set<string>();
+        for (const r of atomicRules) {
+          if (!r.skipInModes?.includes(mode) && !r.allowBulkSummary) {
+            for (const watched of r.watch) {
+              exactRequiredRes.add(watched.name);
+            }
+          }
+        }
         const journal = new TransactionJournal(
           limits.maxExactFactsPerTx,
-          !requiresExactEntries,
+          (resName) => !exactRequiredRes.has(resName),
           ensureResourceRegistered
         );
 
@@ -436,11 +491,9 @@ export function createOneWrite<
         let preliminaryReceipt!: MutationReceipt<TOut>;
         let hasMatchingImmediateEffects = false;
 
-        // 7. Synchronous Unit-of-Work Transaction
         const atomicStartHr = env.hrNow();
         try {
           const txOutcome = config.driver.runTransaction((tx, runSavepoint) => {
-            // 7a. In-transaction idempotency re-check (prevents race across lockless prepare)
             if (operationKey && config.idempotencyStore) {
               const inTxHit = config.idempotencyStore.findInTx(tx, compositeKey, env.now());
               if (inTxHit !== undefined) {
@@ -449,13 +502,15 @@ export function createOneWrite<
               }
             }
 
-            // 7b. Verify all pinned entity versions from prepare()
             for (const pin of pins) {
               const reader = pin.resource.config.readVersion;
               if (!reader) {
                 throw errConfig(`Pinned resource "${pin.resource.name}" lacks readVersion.`);
               }
-              const currentVer = assertSync(reader(tx, pin.key), `${pin.resource.name}.readVersion`);
+              const currentVer = assertSync(
+                reader(tx, pin.key),
+                `${pin.resource.name}.readVersion`
+              );
               if (currentVer !== pin.expectedVersion) {
                 throw OneWriteError.revisionConflict(
                   pin.resource.name,
@@ -465,14 +520,19 @@ export function createOneWrite<
               }
             }
 
-            // 7c. Execute business Action.run
-            const actionCtx = buildActionContext(tx, runSavepoint, journal, actor, mode);
+            const actionCtx = buildActionContext(
+              actionName,
+              tx,
+              runSavepoint,
+              journal,
+              actor,
+              mode
+            );
             const output = assertSync(
               blueprint.spec.run(actionCtx, parsedInput, preparedValue),
               `Action("${actionName}")`
             );
 
-            // 7d. Four-phase AtomicRules (skipped if journal is empty No-op)
             let triggeredAtomicRules: readonly string[] = [];
             const isNoOp = journal.isEmpty();
             if (!isNoOp) {
@@ -495,7 +555,8 @@ export function createOneWrite<
                   resourceGraph,
                   epoch,
                   nextSeq,
-                  limits.defaultCoalesceThreshold
+                  limits.defaultCoalesceThreshold,
+                  scopeId
                 );
 
             hasMatchingImmediateEffects =
@@ -530,7 +591,6 @@ export function createOneWrite<
               trace,
             };
 
-            // 7e. Same-transaction persistent idempotency save
             if (operationKey && config.idempotencyStore) {
               const nowMs = env.now();
               const batchForStore =
@@ -540,7 +600,8 @@ export function createOneWrite<
                   resourceGraph,
                   epoch,
                   nextSeq,
-                  limits.defaultCoalesceThreshold
+                  limits.defaultCoalesceThreshold,
+                  scopeId
                 );
               const saveRes = assertSync(
                 config.idempotencyStore.saveInTx(
@@ -558,11 +619,10 @@ export function createOneWrite<
                 "idempotencyStore.saveInTx"
               );
               if (!saveRes.inserted) {
-                throw new Error("__OW_IDEMPOTENCY_CONFLICT__");
+                throw IDEMPOTENCY_CONFLICT_SENTINEL;
               }
             }
 
-            // 7f. Pre-commit physical verification hook (used by @onewrite/testing attachSqliteAuditor)
             config.observer?.onBeforeCommit?.(tx, journal);
 
             committedBatch = projected;
@@ -575,24 +635,35 @@ export function createOneWrite<
             return replayOrRepairStoredRecord<TOut>(txReplayHit, operationKey, payloadHash, ruleMeta);
           }
         } catch (err: unknown) {
+          const rollbackErrors: unknown[] = [];
           for (const rb of journal.popRollbacks()) {
-            await rb();
+            try {
+              await rb();
+            } catch (rbErr: unknown) {
+              rollbackErrors.push(rbErr);
+              config.observer?.onRollbackError?.({
+                actionName,
+                scope: "transaction",
+                error: rbErr,
+              });
+            }
           }
-          if (
-            err instanceof Error &&
-            err.message === "__OW_IDEMPOTENCY_CONFLICT__" &&
-            operationKey &&
-            config.idempotencyStore
-          ) {
+          if (err === IDEMPOTENCY_CONFLICT_SENTINEL && operationKey && config.idempotencyStore) {
             const winner = config.idempotencyStore.find(compositeKey, env.now());
             if (winner !== undefined) {
               return replayOrRepairStoredRecord<TOut>(winner, operationKey, payloadHash, ruleMeta);
             }
           }
+          if (rollbackErrors.length > 0 && typeof err === "object" && err !== null) {
+            Object.defineProperty(err, "suppressedRollbackErrors", {
+              value: Object.freeze(rollbackErrors),
+              enumerable: false,
+              configurable: true,
+            });
+          }
           throw err;
         }
 
-        // Physical COMMIT succeeded!
         const atomicElapsed = preliminaryReceipt.trace.atomicDurationMs;
         if (atomicElapsed > limits.slowAtomicPhaseWarnMs) {
           config.observer?.onSlowAtomicPhase?.({
@@ -608,23 +679,19 @@ export function createOneWrite<
           return preliminaryReceipt;
         }
 
-        // 8a. Advance global seq & synchronously push into RingBuffer BEFORE branching to coalescers (zero 16ms blind window!)
         committedSeq = preliminaryReceipt.seq;
         const batch: CommittedBatchImpl = committedBatch;
         ringBuffer.push(batch);
 
-        // 8b. Enqueue coalesced stream & coalesced EffectRules
-        streamCoalescer.push(batch);
+        if (streamSubscribers.size > 0) {
+          getOrCreateStreamCoalescer(batch.scopeId).push(batch);
+        }
         for (const entry of coalescedRuleEntries) {
-          if (
-            !entry.rule.skipInModes?.includes(mode) &&
-            batch.overlaps(entry.rule.watch)
-          ) {
+          if (!entry.rule.skipInModes?.includes(mode) && batch.overlaps(entry.rule.watch)) {
             entry.coalescer.push(batch);
           }
         }
 
-        // 8c. Await immediate EffectRules before returning Receipt
         const { ids: triggeredIds, warnings } = await executeImmediateEffects(
           effectRules,
           batch,
@@ -669,8 +736,7 @@ export function createOneWrite<
     boundActions[name] = (
       input: unknown,
       meta: ActionCallMeta<TActor>
-    ): Promise<MutationReceipt<unknown>> =>
-      invokeTopLevelAction(name, blueprint, input, meta);
+    ): Promise<MutationReceipt<unknown>> => invokeTopLevelAction(name, blueprint, input, meta);
   }
 
   return {
@@ -692,19 +758,42 @@ export function createOneWrite<
       return { epoch, seq: seqBefore, data };
     },
 
-    subscribe(listener: (packet: ChangeStreamPacket) => void): () => void {
-      streamSubscribers.add(listener);
+    subscribe(
+      listener: (packet: ChangeStreamPacket) => void,
+      options?: StreamSubscribeOptions
+    ): () => void {
+      const entry: StreamSubscriberEntry = {
+        listener,
+        scopeId: options?.scopeId,
+      };
+      streamSubscribers.add(entry);
       return (): void => {
-        streamSubscribers.delete(listener);
+        streamSubscribers.delete(entry);
       };
     },
 
-    getChangesSince(clientEpoch: string, afterSeq: number): ChangeCatchupResult {
+    getChangesSince(
+      clientEpoch: string,
+      afterSeq: number,
+      options?: StreamSubscribeOptions
+    ): ChangeCatchupResult {
       const lookup =
-        clientEpoch === epoch ? ringBuffer.readSince(afterSeq, committedSeq) : { ok: false as const };
-      return lookup.ok
-        ? { status: "ok", packets: lookup.items.map((b) => b.toWirePacket()) }
-        : { status: "resync_required", currentEpoch: epoch, currentSeq: committedSeq };
+        clientEpoch === epoch
+          ? ringBuffer.readSince(afterSeq, committedSeq)
+          : { ok: false as const };
+      if (!lookup.ok) {
+        return { status: "resync_required", currentEpoch: epoch, currentSeq: committedSeq };
+      }
+      const filterScope = options?.scopeId;
+      const matchingItems =
+        filterScope === undefined
+          ? lookup.items
+          : lookup.items.filter((b) => b.scopeId === filterScope);
+      return {
+        status: "ok",
+        packets: matchingItems.map((b) => b.toWirePacket()),
+        currentSeq: committedSeq,
+      };
     },
 
     async drain(options?: { readonly timeoutMs?: number }): Promise<void> {
@@ -719,7 +808,7 @@ export function createOneWrite<
           });
         }
         await Promise.all([
-          streamCoalescer.flushAll(),
+          ...[...streamCoalescersByScope.values()].map((c) => c.flushAll()),
           ...coalescedRuleEntries.map((e) => e.coalescer.flushAll()),
         ]);
       })();

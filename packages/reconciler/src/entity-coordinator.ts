@@ -30,7 +30,7 @@ export class EntityCoordinator {
     return this.#fields.size === 0 && this.#activeFieldName === null && this.#queue.length === 0;
   }
 
-  enqueueSave(fieldName: string, prioritize: boolean = false): Promise<void> {
+  enqueueSave(fieldName: string): Promise<void> {
     const machine = this.#fields.get(fieldName);
     if (!machine || (this.#activeFieldName !== fieldName && !machine.canFlushNow())) {
       return Promise.resolve();
@@ -43,11 +43,7 @@ export class EntityCoordinator {
     });
 
     if (this.#activeFieldName !== fieldName && !this.#queue.includes(fieldName)) {
-      if (prioritize) {
-        this.#queue.unshift(fieldName);
-      } else {
-        this.#queue.push(fieldName);
-      }
+      this.#queue.push(fieldName);
     }
 
     this.#pump();
@@ -69,10 +65,7 @@ export class EntityCoordinator {
     }
 
     while (this.#queue.length > 0) {
-      const nextFieldName = this.#queue.shift();
-      if (nextFieldName === undefined) {
-        return;
-      }
+      const nextFieldName = this.#queue.shift()!;
       const machine = this.#fields.get(nextFieldName);
       if (!machine) {
         this.#resolveWaiters(nextFieldName);

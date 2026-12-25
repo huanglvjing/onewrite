@@ -8,6 +8,35 @@ import {
   type ResourceDescriptor,
 } from "@onewrite/core";
 
+export type SqliteAuditorErrorCode =
+  | "UNMAPPED_TABLE_WRITE"
+  | "AUDITOR_UNTRACKED_WRITE"
+  | "AUDITOR_PHANTOM_FACT"
+  | "AUDITOR_OP_MISMATCH"
+  | "AUDITOR_PARENT_FK_MISMATCH"
+  | "AUDITOR_DDL_AFTER_ATTACH";
+
+export class SqliteAuditorError extends OneWriteError {
+  readonly auditorCode: SqliteAuditorErrorCode;
+  readonly tableName: string;
+
+  constructor(auditorCode: SqliteAuditorErrorCode, tableName: string, detail: string) {
+    super("INVALID_CONFIG", `${auditorCode}: ${detail}`);
+    this.name = "SqliteAuditorError";
+    this.auditorCode = auditorCode;
+    this.tableName = tableName;
+  }
+
+  static override is(err: unknown): err is SqliteAuditorError {
+    return (
+      typeof err === "object" &&
+      err !== null &&
+      "auditorCode" in err &&
+      typeof (err as { auditorCode?: unknown }).auditorCode === "string"
+    );
+  }
+}
+
 export interface AuditableSqlStatement {
   run(...params: unknown[]): unknown;
   get(...params: unknown[]): unknown;
@@ -40,6 +69,7 @@ export interface SqliteAuditorHandle<
 > {
   readonly observer: OneWriteObserver<TDb, TActor>;
   readonly auditedTables: readonly string[];
+  refreshTriggers(): void;
   reset(): void;
   detach(): void;
 }
@@ -102,6 +132,38 @@ function buildPkSqlExpr(pkCols: readonly string[], prefix: "NEW" | "OLD"): strin
   return `json_array(${args})`;
 }
 
+function discoverNonVirtualTables(targetDb: AuditableSqliteDb): readonly string[] {
+  const masterRows = targetDb
+    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
+    .all() as MasterTableRow[];
+
+  const virtualBases: string[] = [];
+  for (const row of masterRows) {
+    if (row.sql !== null && VIRTUAL_TABLE_PATTERN.test(row.sql)) {
+      virtualBases.push(row.name);
+    }
+  }
+
+  const result: string[] = [];
+  for (const row of masterRows) {
+    const tbl = row.name;
+    if (tbl.startsWith("sqlite_") || tbl.startsWith("_onewrite_")) {
+      continue;
+    }
+    let isVirtual = false;
+    for (const vtab of virtualBases) {
+      if (tbl === vtab || tbl.startsWith(`${vtab}_`)) {
+        isVirtual = true;
+        break;
+      }
+    }
+    if (!isVirtual) {
+      result.push(tbl);
+    }
+  }
+  return result;
+}
+
 export function attachSqliteAuditor<
   TDb extends AuditableSqliteDb = AuditableSqliteDb,
   TActor extends BaseActor = BaseActor,
@@ -124,7 +186,6 @@ export function attachSqliteAuditor<
     assertSafeIdentifier("ignoreTables item", ignored);
   }
 
-  // 1. Activate and verify foreign_keys = ON & recursive_triggers = ON (required for CASCADE and INSERT OR REPLACE)
   db.exec("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;");
   const fkEnabled = extractSinglePragmaFlag(db.prepare("PRAGMA foreign_keys").get());
   const recEnabled = extractSinglePragmaFlag(db.prepare("PRAGMA recursive_triggers").get());
@@ -135,31 +196,6 @@ export function attachSqliteAuditor<
     );
   }
 
-  // 2. Scan sqlite_master and exclude internal tables, virtual tables, and virtual table shadow tables (<vtab>_*)
-  const masterRows = db
-    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
-    .all() as MasterTableRow[];
-
-  const virtualBases: string[] = [];
-  for (const row of masterRows) {
-    if (row.sql !== null && VIRTUAL_TABLE_PATTERN.test(row.sql)) {
-      virtualBases.push(row.name);
-    }
-  }
-
-  const isExcludedInternalOrVirtual = (tableName: string): boolean => {
-    if (tableName.startsWith("sqlite_") || tableName.startsWith("_onewrite_")) {
-      return true;
-    }
-    for (const vtab of virtualBases) {
-      if (tableName === vtab || tableName.startsWith(`${vtab}_`)) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  // 3. Create TEMP audit log table (participates atomically in SQLite transactions & SAVEPOINTs)
   db.exec(
     `CREATE TEMP TABLE IF NOT EXISTS ${AUDIT_TEMP_TABLE} (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,76 +208,93 @@ export function attachSqliteAuditor<
     DELETE FROM ${AUDIT_TEMP_TABLE};`
   );
 
-  const createdTriggerNames: string[] = [];
-  const auditedTables: string[] = [];
+  const createdTriggerNames: Set<string> = new Set();
+  const auditedTableSet: Set<string> = new Set();
 
-  // 4. Inject TEMP TRIGGERs onto ALL non-excluded tables (including unmapped tables for Default-Deny detection!)
-  for (const row of masterRows) {
-    const tbl = row.name;
-    if (isExcludedInternalOrVirtual(tbl)) {
-      continue;
+  const installTriggersOnCurrentTables = (): void => {
+    const currentTables = discoverNonVirtualTables(db);
+    for (const tbl of currentTables) {
+      if (auditedTableSet.has(tbl)) {
+        continue;
+      }
+      assertSafeIdentifier("sqlite_master table", tbl);
+      auditedTableSet.add(tbl);
+
+      const colInfos = db.prepare(`PRAGMA table_info("${tbl}")`).all() as PragmaColumnInfo[];
+      const pkCols = colInfos
+        .filter((c) => Number(c.pk) > 0)
+        .sort((a, b) => Number(a.pk) - Number(b.pk))
+        .map((c) => {
+          assertSafeIdentifier(`${tbl} column`, c.name);
+          return c.name;
+        });
+
+      const newPkExpr = buildPkSqlExpr(pkCols, "NEW");
+      const oldPkExpr = buildPkSqlExpr(pkCols, "OLD");
+      const fkCol = options.tables[tbl]?.parentFkColumn;
+      const oldFkExpr = fkCol !== undefined ? `CAST(OLD."${fkCol}" AS TEXT)` : "NULL";
+      const newFkExpr = fkCol !== undefined ? `CAST(NEW."${fkCol}" AS TEXT)` : "NULL";
+
+      const insTrig = `_ow_trig_ins_${tbl}`;
+      const updSameTrig = `_ow_trig_upd_same_${tbl}`;
+      const updPkTrig = `_ow_trig_upd_pk_${tbl}`;
+      const delTrig = `_ow_trig_del_${tbl}`;
+
+      db.exec(`
+        DROP TRIGGER IF EXISTS "${insTrig}";
+        CREATE TEMP TRIGGER "${insTrig}" AFTER INSERT ON "${tbl}"
+        BEGIN
+          INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
+          VALUES ('${tbl}', 'INSERT', ${newPkExpr}, NULL, ${newFkExpr});
+        END;
+
+        DROP TRIGGER IF EXISTS "${updSameTrig}";
+        CREATE TEMP TRIGGER "${updSameTrig}" AFTER UPDATE ON "${tbl}"
+        WHEN (${oldPkExpr}) = (${newPkExpr})
+        BEGIN
+          INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
+          VALUES ('${tbl}', 'UPDATE', ${newPkExpr}, ${oldFkExpr}, ${newFkExpr});
+        END;
+
+        DROP TRIGGER IF EXISTS "${updPkTrig}";
+        CREATE TEMP TRIGGER "${updPkTrig}" AFTER UPDATE ON "${tbl}"
+        WHEN (${oldPkExpr}) != (${newPkExpr})
+        BEGIN
+          INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
+          VALUES ('${tbl}', 'DELETE', ${oldPkExpr}, ${oldFkExpr}, NULL);
+          INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
+          VALUES ('${tbl}', 'INSERT', ${newPkExpr}, NULL, ${newFkExpr});
+        END;
+
+        DROP TRIGGER IF EXISTS "${delTrig}";
+        CREATE TEMP TRIGGER "${delTrig}" AFTER DELETE ON "${tbl}"
+        BEGIN
+          INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
+          VALUES ('${tbl}', 'DELETE', ${oldPkExpr}, ${oldFkExpr}, NULL);
+        END;
+      `);
+
+      createdTriggerNames.add(insTrig);
+      createdTriggerNames.add(updSameTrig);
+      createdTriggerNames.add(updPkTrig);
+      createdTriggerNames.add(delTrig);
     }
-    assertSafeIdentifier("sqlite_master table", tbl);
-    auditedTables.push(tbl);
+  };
 
-    const colInfos = db.prepare(`PRAGMA table_info("${tbl}")`).all() as PragmaColumnInfo[];
-    const pkCols = colInfos
-      .filter((c) => Number(c.pk) > 0)
-      .sort((a, b) => Number(a.pk) - Number(b.pk))
-      .map((c) => {
-        assertSafeIdentifier(`${tbl} column`, c.name);
-        return c.name;
-      });
-
-    const newPkExpr = buildPkSqlExpr(pkCols, "NEW");
-    const oldPkExpr = buildPkSqlExpr(pkCols, "OLD");
-    const fkCol = options.tables[tbl]?.parentFkColumn;
-    const oldFkExpr = fkCol !== undefined ? `CAST(OLD."${fkCol}" AS TEXT)` : "NULL";
-    const newFkExpr = fkCol !== undefined ? `CAST(NEW."${fkCol}" AS TEXT)` : "NULL";
-
-    const insTrig = `_ow_trig_ins_${tbl}`;
-    const updSameTrig = `_ow_trig_upd_same_${tbl}`;
-    const updPkTrig = `_ow_trig_upd_pk_${tbl}`;
-    const delTrig = `_ow_trig_del_${tbl}`;
-
-    db.exec(`
-      DROP TRIGGER IF EXISTS "${insTrig}";
-      CREATE TEMP TRIGGER "${insTrig}" AFTER INSERT ON "${tbl}"
-      BEGIN
-        INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
-        VALUES ('${tbl}', 'INSERT', ${newPkExpr}, NULL, ${newFkExpr});
-      END;
-
-      DROP TRIGGER IF EXISTS "${updSameTrig}";
-      CREATE TEMP TRIGGER "${updSameTrig}" AFTER UPDATE ON "${tbl}"
-      WHEN (${oldPkExpr}) = (${newPkExpr})
-      BEGIN
-        INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
-        VALUES ('${tbl}', 'UPDATE', ${newPkExpr}, ${oldFkExpr}, ${newFkExpr});
-      END;
-
-      DROP TRIGGER IF EXISTS "${updPkTrig}";
-      CREATE TEMP TRIGGER "${updPkTrig}" AFTER UPDATE ON "${tbl}"
-      WHEN (${oldPkExpr}) != (${newPkExpr})
-      BEGIN
-        INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
-        VALUES ('${tbl}', 'DELETE', ${oldPkExpr}, ${oldFkExpr}, NULL);
-        INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
-        VALUES ('${tbl}', 'INSERT', ${newPkExpr}, NULL, ${newFkExpr});
-      END;
-
-      DROP TRIGGER IF EXISTS "${delTrig}";
-      CREATE TEMP TRIGGER "${delTrig}" AFTER DELETE ON "${tbl}"
-      BEGIN
-        INSERT INTO ${AUDIT_TEMP_TABLE} (tbl, op, pk, old_fk, new_fk)
-        VALUES ('${tbl}', 'DELETE', ${oldPkExpr}, ${oldFkExpr}, NULL);
-      END;
-    `);
-
-    createdTriggerNames.push(insTrig, updSameTrig, updPkTrig, delTrig);
-  }
+  installTriggersOnCurrentTables();
 
   const verifyBeforeCommit = (tx: TDb, exactFacts: ExactFactView): void => {
+    // Detect tables dynamically created via DDL AFTER attachSqliteAuditor() without refreshTriggers()
+    for (const liveTable of discoverNonVirtualTables(tx)) {
+      if (!auditedTableSet.has(liveTable)) {
+        throw new SqliteAuditorError(
+          "AUDITOR_DDL_AFTER_ATTACH",
+          liveTable,
+          `Table "${liveTable}" was created after attachSqliteAuditor(). Call auditor.refreshTriggers() after schema DDL.`
+        );
+      }
+    }
+
     const rawLogs = tx
       .prepare(
         `SELECT seq, tbl, op, pk, old_fk, new_fk FROM ${AUDIT_TEMP_TABLE} ORDER BY seq ASC`
@@ -256,9 +309,10 @@ export function attachSqliteAuditor<
         continue;
       }
       if (options.tables[log.tbl] === undefined) {
-        throw new OneWriteError(
-          "INVALID_CONFIG",
-          `UNMAPPED_TABLE_WRITE: Table "${log.tbl}" was modified without a resource mapping in tables or exemption in ignoreTables.`
+        throw new SqliteAuditorError(
+          "UNMAPPED_TABLE_WRITE",
+          log.tbl,
+          `Table "${log.tbl}" was modified without a resource mapping in tables or exemption in ignoreTables.`
         );
       }
 
@@ -295,13 +349,11 @@ export function attachSqliteAuditor<
           prev.finalFk = log.new_fk;
         }
       } else if (prev.op === "delete" && log.op === "INSERT") {
-        // INSERT OR REPLACE / DELETE + INSERT => update(initialFk -> new_fk)
         prev.op = "update";
         prev.finalFk = log.new_fk;
       }
     }
 
-    // Bidirectional reconciliation against ExactFactView
     for (const [tableName, mapping] of Object.entries(options.tables)) {
       const physMap = physicalByTable.get(tableName) ?? new Map<string, FoldedPhysicalRow>();
       const rawEntries = exactFacts.entriesOf(mapping.resource);
@@ -317,24 +369,27 @@ export function attachSqliteAuditor<
       for (const [pk, phys] of physMap) {
         const jEntry = journalMap.get(pk);
         if (jEntry === undefined) {
-          throw new OneWriteError(
-            "INVALID_CONFIG",
-            `AUDITOR_UNTRACKED_WRITE: Physical SQL ${phys.op} on "${tableName}" (pk=${pk}) was not recorded in FactJournal for resource "${mapping.resource.name}".`
+          throw new SqliteAuditorError(
+            "AUDITOR_UNTRACKED_WRITE",
+            tableName,
+            `Physical SQL ${phys.op} on "${tableName}" (pk=${pk}) was not recorded in FactJournal for resource "${mapping.resource.name}".`
           );
         }
         if (jEntry.op !== phys.op) {
-          throw new OneWriteError(
-            "INVALID_CONFIG",
-            `AUDITOR_OP_MISMATCH: Table "${tableName}" (pk=${pk}) had physical net op "${phys.op}", but FactJournal recorded "${jEntry.op}".`
+          throw new SqliteAuditorError(
+            "AUDITOR_OP_MISMATCH",
+            tableName,
+            `Table "${tableName}" (pk=${pk}) had physical net op "${phys.op}", but FactJournal recorded "${jEntry.op}".`
           );
         }
         if (mapping.parentFkColumn !== undefined && mapping.extractParentFk !== undefined) {
           const expectedOldFk = mapping.extractParentFk(jEntry.initialKey);
           const expectedNewFk = mapping.extractParentFk(jEntry.key);
           if (phys.initialFk !== expectedOldFk || phys.finalFk !== expectedNewFk) {
-            throw new OneWriteError(
-              "INVALID_CONFIG",
-              `AUDITOR_PARENT_FK_MISMATCH: Table "${tableName}" (pk=${pk}, col=${mapping.parentFkColumn}) physical transition (${String(phys.initialFk)} -> ${String(phys.finalFk)}) mismatches journal (${expectedOldFk} -> ${expectedNewFk}).`
+            throw new SqliteAuditorError(
+              "AUDITOR_PARENT_FK_MISMATCH",
+              tableName,
+              `Table "${tableName}" (pk=${pk}, col=${mapping.parentFkColumn}) physical transition (${String(phys.initialFk)} -> ${String(phys.finalFk)}) mismatches journal (${expectedOldFk} -> ${expectedNewFk}).`
             );
           }
         }
@@ -342,9 +397,10 @@ export function attachSqliteAuditor<
 
       for (const [pk, jEntry] of journalMap) {
         if (!physMap.has(pk)) {
-          throw new OneWriteError(
-            "INVALID_CONFIG",
-            `AUDITOR_PHANTOM_FACT: FactJournal recorded "${jEntry.op}" on resource "${mapping.resource.name}" (pk=${pk}), but no matching physical change occurred on "${tableName}".`
+          throw new SqliteAuditorError(
+            "AUDITOR_PHANTOM_FACT",
+            tableName,
+            `FactJournal recorded "${jEntry.op}" on resource "${mapping.resource.name}" (pk=${pk}), but no matching physical change occurred on "${tableName}".`
           );
         }
       }
@@ -352,11 +408,16 @@ export function attachSqliteAuditor<
   };
 
   return {
-    auditedTables,
+    get auditedTables(): readonly string[] {
+      return [...auditedTableSet];
+    },
     observer: {
       onBeforeCommit(tx: TDb, facts: ExactFactView): void {
         verifyBeforeCommit(tx, facts);
       },
+    },
+    refreshTriggers(): void {
+      installTriggersOnCurrentTables();
     },
     reset(): void {
       db.exec(`DELETE FROM ${AUDIT_TEMP_TABLE}`);
@@ -365,6 +426,8 @@ export function attachSqliteAuditor<
       for (const trig of createdTriggerNames) {
         db.exec(`DROP TRIGGER IF EXISTS "${trig}"`);
       }
+      createdTriggerNames.clear();
+      auditedTableSet.clear();
       db.exec(`DROP TABLE IF EXISTS ${AUDIT_TEMP_TABLE}`);
     },
   };

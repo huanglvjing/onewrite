@@ -29,9 +29,11 @@ export interface ResolvedReconcilerConfig {
   readonly isRetryableError: (error: unknown) => boolean;
 }
 
-/** 与后端零耦合的结构化错误探测形状（基于属性结构识别，不使用 instanceof） */
+/** 与后端零耦合的结构化错误探测形状（基于属性结构识别，同时支持业务 code 与 HTTP status/statusCode） */
 export interface ReconcilerCodedError {
   readonly code?: string;
+  readonly status?: number;
+  readonly statusCode?: number;
   readonly remoteVersion?: number;
   readonly remoteValue?: unknown;
 }

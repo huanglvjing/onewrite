@@ -5,6 +5,7 @@ const BRAND_SYMBOL: symbol = Symbol.for("@onewrite/error");
 const CODE_LIST: readonly ErrorCode[] = [
   "INVALID_CONFIG",
   "CYCLE_DETECTED",
+  "CASCADE_DEPTH_EXCEEDED",
   "INVALID_FACT_TRANSITION",
   "NESTED_PREPARE_FORBIDDEN",
   "READONLY_MODE",

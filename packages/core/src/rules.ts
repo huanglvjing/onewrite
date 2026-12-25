@@ -287,6 +287,13 @@ export function executeAtomicPhases<TMutators, TRawTx, TActor extends BaseActor>
     delta = journal.popDelta();
   }
 
+  if (delta.size > 0 && plan.derive.some((r) => deltaMatchesRule(r, delta, meta.mode))) {
+    throw new OneWriteError(
+      "CASCADE_DEPTH_EXCEEDED",
+      `Derive cascade exceeded maxCascadeDepth (${String(maxCascadeDepth)}).`
+    );
+  }
+
   for (const rule of plan.version) {
     if (!journalMatchesTerminalRule(rule, journal, meta.mode)) {
       continue;

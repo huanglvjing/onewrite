@@ -32,6 +32,7 @@ export declare namespace StandardSchemaV1 {
 export type ErrorCode =
   | "INVALID_CONFIG"
   | "CYCLE_DETECTED"
+  | "CASCADE_DEPTH_EXCEEDED"
   | "INVALID_FACT_TRANSITION"
   | "NESTED_PREPARE_FORBIDDEN"
   | "READONLY_MODE"
@@ -177,9 +178,15 @@ export type ResourceChangeWire =
 
 export interface ChangeStreamPacket {
   readonly epoch: string;
+  readonly scopeId: string;
   readonly fromSeq: number;
   readonly toSeq: number;
   readonly changes: readonly ResourceChangeWire[];
+}
+
+export interface StreamSubscribeOptions {
+  /** 指定后严格仅推送或补拉该租户/作用域下的变更包，隔离其他租户的资源键与刷新风暴 */
+  readonly scopeId?: string;
 }
 
 export interface ReadEnvelope<TData> {
@@ -190,6 +197,7 @@ export interface ReadEnvelope<TData> {
 
 export interface CommittedChangeBatch {
   readonly epoch: string;
+  readonly scopeId: string;
   readonly fromSeq: number;
   readonly toSeq: number;
   affectedKeysOf<TKey>(res: ResourceDescriptor<string, TKey, any>): readonly TKey[];
@@ -408,6 +416,15 @@ export interface OneWriteObserver<TRawTx, TActor extends BaseActor> {
     readonly error: unknown;
     readonly attempts: number;
   }) => void;
+  readonly onSubscriberError?: (event: {
+    readonly error: unknown;
+    readonly packet: ChangeStreamPacket;
+  }) => void;
+  readonly onRollbackError?: (event: {
+    readonly actionName: string;
+    readonly scope: "transaction" | "checkpoint";
+    readonly error: unknown;
+  }) => void;
 }
 
 export interface OneWriteConfig<
@@ -441,7 +458,7 @@ export type BoundActionsMap<
 };
 
 export type ChangeCatchupResult =
-  | { readonly status: "ok"; readonly packets: readonly ChangeStreamPacket[] }
+  | { readonly status: "ok"; readonly packets: readonly ChangeStreamPacket[]; readonly currentSeq?: number }
   | { readonly status: "resync_required"; readonly currentEpoch: string; readonly currentSeq: number };
 
 export interface OneWriteInstance<
@@ -453,7 +470,14 @@ export interface OneWriteInstance<
   readonly actions: BoundActionsMap<TEnv, TActions>;
   setSystemState(state: SystemState): void;
   readEnvelope<T>(readFn: () => T extends PromiseLike<any> ? never : T): ReadEnvelope<T>;
-  subscribe(listener: (packet: ChangeStreamPacket) => void): () => void;
-  getChangesSince(clientEpoch: string, afterSeq: number): ChangeCatchupResult;
+  subscribe(
+    listener: (packet: ChangeStreamPacket) => void,
+    options?: StreamSubscribeOptions
+  ): () => void;
+  getChangesSince(
+    clientEpoch: string,
+    afterSeq: number,
+    options?: StreamSubscribeOptions
+  ): ChangeCatchupResult;
   drain(options?: { readonly timeoutMs?: number }): Promise<void>;
 }

@@ -1,4 +1,5 @@
 import { decodeStructured, encodeStructured } from "./codec.ts";
+import { DEFAULT_SCOPE_ID } from "./config.ts";
 import { errFact, OneWriteError } from "./errors.ts";
 import type { CompiledResourceGraph } from "./resource.ts";
 import type {
@@ -25,12 +26,18 @@ interface MutableFactEntry {
   detail: unknown;
 }
 
-interface JournalFrame {
-  readonly entriesByRes: Map<string, Map<string, MutableFactEntry>>;
-  readonly bulkSummaryRes: Set<string>;
-  readonly entityVersions: Map<string, number>;
+interface DeltaSlot {
+  readonly aspects: Set<string>;
+  readonly ops: Set<EntityOp>;
+}
+
+interface SavepointUndoFrame {
+  readonly entries: Map<string, Map<string, MutableFactEntry | undefined>>;
+  readonly bulkUpgrades: Map<string, Map<string, MutableFactEntry>>;
+  readonly versions: Map<string, number | undefined>;
+  readonly deltas: Map<string, DeltaSlot | undefined>;
+  readonly prevUniqueCount: number;
   readonly rollbacks: Array<() => void | Promise<void>>;
-  uniqueCount: number;
 }
 
 export interface DirtyRoundSignal {
@@ -38,24 +45,17 @@ export interface DirtyRoundSignal {
   readonly ops: ReadonlySet<EntityOp>;
 }
 
-function cloneFrame(src: JournalFrame): JournalFrame {
-  const entriesByRes: Map<string, Map<string, MutableFactEntry>> = new Map();
-  for (const [resName, inner] of src.entriesByRes) {
-    const innerCopy: Map<string, MutableFactEntry> = new Map();
-    for (const [k, entry] of inner) {
-      innerCopy.set(k, {
-        ...entry,
-        aspects: new Set(entry.aspects),
-      });
-    }
-    entriesByRes.set(resName, innerCopy);
-  }
+function cloneEntry(entry: MutableFactEntry): MutableFactEntry {
   return {
-    entriesByRes,
-    bulkSummaryRes: new Set(src.bulkSummaryRes),
-    entityVersions: new Map(src.entityVersions),
-    rollbacks: [],
-    uniqueCount: src.uniqueCount,
+    ...entry,
+    aspects: new Set(entry.aspects),
+  };
+}
+
+function cloneDeltaSlot(slot: DeltaSlot): DeltaSlot {
+  return {
+    aspects: new Set(slot.aspects),
+    ops: new Set(slot.ops),
   };
 }
 
@@ -88,82 +88,226 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
 }
 
 export class TransactionJournal implements FactJournal, ExactFactView {
-  readonly #stack: JournalFrame[];
+  readonly #entriesByRes: Map<string, Map<string, MutableFactEntry>> = new Map();
+  readonly #bulkSummaryRes: Set<string> = new Set();
+  readonly #entityVersions: Map<string, number> = new Map();
+  readonly #rootRollbacks: Array<() => void | Promise<void>> = [];
+  readonly #spStack: SavepointUndoFrame[] = [];
+  #delta: Map<string, DeltaSlot> = new Map();
+  #uniqueCount = 0;
+
   readonly #maxFacts: number;
-  readonly #canSummarize: boolean;
+  readonly #canSummarizeRes: (resName: string) => boolean;
   readonly #onSeen: (res: ResourceDescriptor<string, any, any>) => void;
-  #delta: Map<string, { aspects: Set<string>; ops: Set<EntityOp> }> = new Map();
 
   constructor(
     maxFacts: number,
-    canSummarize: boolean,
+    canSummarizeRes: boolean | ((resName: string) => boolean),
     onSeen: (res: ResourceDescriptor<string, any, any>) => void
   ) {
     this.#maxFacts = maxFacts;
-    this.#canSummarize = canSummarize;
+    this.#canSummarizeRes =
+      typeof canSummarizeRes === "function" ? canSummarizeRes : () => canSummarizeRes;
     this.#onSeen = onSeen;
-    this.#stack = [
-      {
-        entriesByRes: new Map(),
-        bulkSummaryRes: new Set(),
-        entityVersions: new Map(),
-        rollbacks: [],
-        uniqueCount: 0,
-      },
-    ];
   }
 
-  #top(): JournalFrame {
-    return this.#stack[this.#stack.length - 1]!;
+  #topSp(): SavepointUndoFrame | undefined {
+    return this.#spStack[this.#spStack.length - 1];
+  }
+
+  #recordEntryUndo(resName: string, sKey: string): void {
+    const sp = this.#topSp();
+    if (!sp || sp.bulkUpgrades.has(resName)) {
+      return;
+    }
+    let resUndo = sp.entries.get(resName);
+    if (!resUndo) {
+      resUndo = new Map();
+      sp.entries.set(resName, resUndo);
+    }
+    if (!resUndo.has(sKey)) {
+      const existing = this.#entriesByRes.get(resName)?.get(sKey);
+      resUndo.set(sKey, existing ? cloneEntry(existing) : undefined);
+    }
+  }
+
+  #recordBulkUpgradeUndo(resName: string, prevMap: Map<string, MutableFactEntry>): void {
+    const sp = this.#topSp();
+    if (!sp || sp.bulkUpgrades.has(resName)) {
+      return;
+    }
+    const snapshot: Map<string, MutableFactEntry> = new Map();
+    const priorEntryUndos = sp.entries.get(resName);
+    for (const [k, entry] of prevMap) {
+      snapshot.set(k, cloneEntry(entry));
+    }
+    if (priorEntryUndos) {
+      for (const [k, orig] of priorEntryUndos) {
+        if (orig === undefined) {
+          snapshot.delete(k);
+        } else {
+          snapshot.set(k, orig);
+        }
+      }
+      sp.entries.delete(resName);
+    }
+    sp.bulkUpgrades.set(resName, snapshot);
+  }
+
+  #recordVersionUndo(versionKey: string): void {
+    const sp = this.#topSp();
+    if (sp && !sp.versions.has(versionKey)) {
+      sp.versions.set(versionKey, this.#entityVersions.get(versionKey));
+    }
+  }
+
+  #recordDeltaUndo(resName: string): void {
+    const sp = this.#topSp();
+    if (sp && !sp.deltas.has(resName)) {
+      const existing = this.#delta.get(resName);
+      sp.deltas.set(resName, existing ? cloneDeltaSlot(existing) : undefined);
+    }
   }
 
   pushSp(): void {
-    this.#stack.push(cloneFrame(this.#top()));
+    this.#spStack.push({
+      entries: new Map(),
+      bulkUpgrades: new Map(),
+      versions: new Map(),
+      deltas: new Map(),
+      prevUniqueCount: this.#uniqueCount,
+      rollbacks: [],
+    });
   }
 
   commitSp(): void {
-    if (this.#stack.length <= 1) {
+    const child = this.#spStack.pop();
+    if (!child) {
       return;
     }
-    const child = this.#stack.pop()!;
-    const parent = this.#top();
-    const inheritedRollbacks = [...parent.rollbacks, ...child.rollbacks];
+    const parent = this.#topSp();
+    if (!parent) {
+      if (child.rollbacks.length > 0) {
+        this.#rootRollbacks.push(...child.rollbacks);
+      }
+      return;
+    }
 
-    parent.entriesByRes.clear();
-    for (const [k, v] of child.entriesByRes) parent.entriesByRes.set(k, v);
-    parent.bulkSummaryRes.clear();
-    for (const r of child.bulkSummaryRes) parent.bulkSummaryRes.add(r);
-    parent.entityVersions.clear();
-    for (const [k, v] of child.entityVersions) parent.entityVersions.set(k, v);
-    parent.rollbacks.length = 0;
-    parent.rollbacks.push(...inheritedRollbacks);
-    parent.uniqueCount = child.uniqueCount;
+    // Hoist child undo snapshots into parent savepoint frame (O(delta) only for keys touched in child!)
+    for (const [resName, snapMap] of child.bulkUpgrades) {
+      if (!parent.bulkUpgrades.has(resName)) {
+        const mergedSnap = new Map(snapMap);
+        const parentEntries = parent.entries.get(resName);
+        if (parentEntries) {
+          for (const [k, orig] of parentEntries) {
+            if (orig === undefined) {
+              mergedSnap.delete(k);
+            } else {
+              mergedSnap.set(k, orig);
+            }
+          }
+          parent.entries.delete(resName);
+        }
+        parent.bulkUpgrades.set(resName, mergedSnap);
+      }
+    }
+    for (const [resName, childResUndo] of child.entries) {
+      if (parent.bulkUpgrades.has(resName)) {
+        continue;
+      }
+      let parentResUndo = parent.entries.get(resName);
+      if (!parentResUndo) {
+        parentResUndo = new Map();
+        parent.entries.set(resName, parentResUndo);
+      }
+      for (const [k, orig] of childResUndo) {
+        if (!parentResUndo.has(k)) {
+          parentResUndo.set(k, orig);
+        }
+      }
+    }
+    for (const [vk, origVer] of child.versions) {
+      if (!parent.versions.has(vk)) {
+        parent.versions.set(vk, origVer);
+      }
+    }
+    for (const [resName, origDelta] of child.deltas) {
+      if (!parent.deltas.has(resName)) {
+        parent.deltas.set(resName, origDelta);
+      }
+    }
+    if (child.rollbacks.length > 0) {
+      parent.rollbacks.push(...child.rollbacks);
+    }
   }
 
   rollbackSp(): readonly (() => void | Promise<void>)[] {
-    if (this.#stack.length <= 1) {
+    const discarded = this.#spStack.pop();
+    if (!discarded) {
       return [];
     }
-    return [...this.#stack.pop()!.rollbacks].reverse();
+
+    for (const [resName, snapMap] of discarded.bulkUpgrades) {
+      this.#bulkSummaryRes.delete(resName);
+      this.#entriesByRes.set(resName, snapMap);
+    }
+    for (const [resName, resUndo] of discarded.entries) {
+      let targetMap = this.#entriesByRes.get(resName);
+      if (!targetMap) {
+        targetMap = new Map();
+        this.#entriesByRes.set(resName, targetMap);
+      }
+      for (const [sKey, orig] of resUndo) {
+        if (orig === undefined) {
+          targetMap.delete(sKey);
+        } else {
+          targetMap.set(sKey, orig);
+        }
+      }
+      if (targetMap.size === 0) {
+        this.#entriesByRes.delete(resName);
+      }
+    }
+    for (const [vk, origVer] of discarded.versions) {
+      if (origVer === undefined) {
+        this.#entityVersions.delete(vk);
+      } else {
+        this.#entityVersions.set(vk, origVer);
+      }
+    }
+    for (const [resName, origDelta] of discarded.deltas) {
+      if (origDelta === undefined) {
+        this.#delta.delete(resName);
+      } else {
+        this.#delta.set(resName, origDelta);
+      }
+    }
+    this.#uniqueCount = discarded.prevUniqueCount;
+
+    return [...discarded.rollbacks].reverse();
   }
 
   popRollbacks(): readonly (() => void | Promise<void>)[] {
-    const all: Array<() => void | Promise<void>> = [];
-    for (const frame of this.#stack) {
+    const all: Array<() => void | Promise<void>> = [...this.#rootRollbacks];
+    for (const frame of this.#spStack) {
       all.push(...frame.rollbacks);
     }
-    this.#stack.length = 1;
-    this.#top().rollbacks.length = 0;
+    this.#rootRollbacks.length = 0;
+    this.#spStack.length = 0;
     return all.reverse();
   }
 
   addRb(fn: () => void | Promise<void>): void {
-    this.#top().rollbacks.push(fn);
+    const sp = this.#topSp();
+    if (sp) {
+      sp.rollbacks.push(fn);
+    } else {
+      this.#rootRollbacks.push(fn);
+    }
   }
 
   isEmpty(): boolean {
-    const f = this.#top();
-    return f.uniqueCount === 0 && f.bulkSummaryRes.size === 0;
+    return this.#uniqueCount === 0 && this.#bulkSummaryRes.size === 0;
   }
 
   record(fact: FactRecord | readonly FactRecord[] | null | undefined): void {
@@ -184,10 +328,12 @@ export class TransactionJournal implements FactJournal, ExactFactView {
   ): void {
     this.#onSeen(res);
     const sKey = res.config.serializeKey(key);
-    const frame = this.#top();
-    frame.entityVersions.set(`${res.name}:${sKey}`, newVersion);
-    const existing = frame.entriesByRes.get(res.name)?.get(sKey);
+    const versionKey = `${res.name}:${sKey}`;
+    this.#recordVersionUndo(versionKey);
+    this.#entityVersions.set(versionKey, newVersion);
+    const existing = this.#entriesByRes.get(res.name)?.get(sKey);
     if (existing) {
+      this.#recordEntryUndo(res.name, sKey);
       existing.entityVersion = newVersion;
     }
   }
@@ -201,7 +347,7 @@ export class TransactionJournal implements FactJournal, ExactFactView {
   entriesOf<TKey, TDetail = unknown>(
     res: ResourceDescriptor<string, TKey, any>
   ): readonly ExactFactEntry<TKey, TDetail>[] {
-    const map = this.#top().entriesByRes.get(res.name);
+    const map = this.#entriesByRes.get(res.name);
     if (!map) {
       return [];
     }
@@ -222,7 +368,7 @@ export class TransactionJournal implements FactJournal, ExactFactView {
   }
 
   affectedKeysOf<TKey>(res: ResourceDescriptor<string, TKey, any>): readonly TKey[] {
-    const map = this.#top().entriesByRes.get(res.name);
+    const map = this.#entriesByRes.get(res.name);
     if (!map) {
       return [];
     }
@@ -234,17 +380,16 @@ export class TransactionJournal implements FactJournal, ExactFactView {
   }
 
   isBulkSummary(res: ResourceDescriptor<string, any, any>): boolean {
-    return this.#top().bulkSummaryRes.has(res.name);
+    return this.#bulkSummaryRes.has(res.name);
   }
 
   get entityVersions(): Readonly<Record<string, number>> {
-    return Object.fromEntries(this.#top().entityVersions);
+    return Object.fromEntries(this.#entityVersions);
   }
 
   #applyOne(fact: FactRecord): void {
     const res = fact.resource;
     this.#onSeen(res);
-    const frame = this.#top();
 
     let sKey: string;
     let incomingOp: EntityOp | "move";
@@ -269,35 +414,37 @@ export class TransactionJournal implements FactJournal, ExactFactView {
     }
 
     const effectiveOp: EntityOp = incomingOp === "move" ? "update" : incomingOp;
-    if (frame.bulkSummaryRes.has(res.name)) {
+    if (this.#bulkSummaryRes.has(res.name)) {
       this.#markDelta(res.name, fact.aspects, effectiveOp);
       return;
     }
 
-    let resMap = frame.entriesByRes.get(res.name);
+    let resMap = this.#entriesByRes.get(res.name);
     if (!resMap) {
       resMap = new Map();
-      frame.entriesByRes.set(res.name, resMap);
+      this.#entriesByRes.set(res.name, resMap);
     }
 
     const existing = resMap.get(sKey);
     const versionKey = `${res.name}:${sKey}`;
 
     if (existing === undefined) {
-      if (frame.uniqueCount >= this.#maxFacts) {
-        if (!this.#canSummarize) {
+      if (this.#uniqueCount >= this.#maxFacts) {
+        if (!this.#canSummarizeRes(res.name)) {
           throw new OneWriteError(
             "EXACT_LEDGER_OVERFLOW",
-            `Exceeded maxExactFactsPerTx (${String(this.#maxFacts)}).`
+            `Exceeded maxExactFactsPerTx (${String(this.#maxFacts)}) on "${res.name}".`
           );
         }
-        frame.uniqueCount -= resMap.size;
+        this.#recordBulkUpgradeUndo(res.name, resMap);
+        this.#uniqueCount -= resMap.size;
         resMap.clear();
-        frame.bulkSummaryRes.add(res.name);
+        this.#bulkSummaryRes.add(res.name);
         this.#markDelta(res.name, fact.aspects, effectiveOp);
         return;
       }
 
+      this.#recordEntryUndo(res.name, sKey);
       resMap.set(sKey, {
         resource: res,
         serializedKey: sKey,
@@ -309,13 +456,16 @@ export class TransactionJournal implements FactJournal, ExactFactView {
         entityVersion: fact.entityVersion,
         detail: fact.detail,
       });
-      frame.uniqueCount += 1;
+      this.#uniqueCount += 1;
       if (fact.entityVersion !== undefined) {
-        frame.entityVersions.set(versionKey, fact.entityVersion);
+        this.#recordVersionUndo(versionKey);
+        this.#entityVersions.set(versionKey, fact.entityVersion);
       }
       this.#markDelta(res.name, fact.aspects, effectiveOp);
       return;
     }
+
+    this.#recordEntryUndo(res.name, sKey);
 
     switch (existing.op) {
       case "create": {
@@ -324,14 +474,15 @@ export class TransactionJournal implements FactJournal, ExactFactView {
         }
         if (incomingOp === "delete") {
           resMap.delete(sKey);
-          frame.uniqueCount -= 1;
-          frame.entityVersions.delete(versionKey);
+          this.#uniqueCount -= 1;
+          this.#recordVersionUndo(versionKey);
+          this.#entityVersions.delete(versionKey);
           return;
         }
         existing.initialKey = kTo;
         existing.key = kTo;
         existing.moved = false;
-        this.#mergeMetadata(existing, fact, frame, versionKey);
+        this.#mergeMetadata(existing, fact, versionKey);
         this.#markDelta(res.name, fact.aspects, "create");
         return;
       }
@@ -344,13 +495,13 @@ export class TransactionJournal implements FactJournal, ExactFactView {
           existing.op = "delete";
           existing.key = existing.initialKey;
           existing.moved = false;
-          this.#mergeMetadata(existing, fact, frame, versionKey);
+          this.#mergeMetadata(existing, fact, versionKey);
           this.#markDelta(res.name, fact.aspects, "delete");
           return;
         }
         existing.key = kTo;
         existing.moved = hasParentMoved(res, existing.initialKey, kTo);
-        this.#mergeMetadata(existing, fact, frame, versionKey);
+        this.#mergeMetadata(existing, fact, versionKey);
         this.#markDelta(res.name, fact.aspects, "update");
         return;
       }
@@ -360,7 +511,7 @@ export class TransactionJournal implements FactJournal, ExactFactView {
           existing.op = "update";
           existing.key = kTo;
           existing.moved = hasParentMoved(res, existing.initialKey, kTo);
-          this.#mergeMetadata(existing, fact, frame, versionKey);
+          this.#mergeMetadata(existing, fact, versionKey);
           this.#markDelta(res.name, fact.aspects, "update");
           return;
         }
@@ -369,18 +520,14 @@ export class TransactionJournal implements FactJournal, ExactFactView {
     }
   }
 
-  #mergeMetadata(
-    existing: MutableFactEntry,
-    fact: FactRecord,
-    frame: JournalFrame,
-    versionKey: string
-  ): void {
+  #mergeMetadata(existing: MutableFactEntry, fact: FactRecord, versionKey: string): void {
     if (fact.aspects) {
       for (const a of fact.aspects) existing.aspects.add(a);
     }
     if (fact.entityVersion !== undefined) {
       existing.entityVersion = fact.entityVersion;
-      frame.entityVersions.set(versionKey, fact.entityVersion);
+      this.#recordVersionUndo(versionKey);
+      this.#entityVersions.set(versionKey, fact.entityVersion);
     }
     if (fact.detail !== undefined) {
       existing.detail =
@@ -395,6 +542,7 @@ export class TransactionJournal implements FactJournal, ExactFactView {
     aspects: readonly string[] | undefined,
     op: EntityOp
   ): void {
+    this.#recordDeltaUndo(resourceName);
     let slot = this.#delta.get(resourceName);
     if (!slot) {
       slot = { aspects: new Set(), ops: new Set() };
@@ -423,6 +571,7 @@ export type ResourceBatchState =
 
 export class CommittedBatchImpl implements CommittedChangeBatch {
   readonly epoch: string;
+  readonly scopeId: string;
   readonly fromSeq: number;
   readonly toSeq: number;
   readonly states: ReadonlyMap<string, ResourceBatchState>;
@@ -431,9 +580,11 @@ export class CommittedBatchImpl implements CommittedChangeBatch {
     epoch: string,
     fromSeq: number,
     toSeq: number,
-    states: ReadonlyMap<string, ResourceBatchState>
+    states: ReadonlyMap<string, ResourceBatchState>,
+    scopeId: string = DEFAULT_SCOPE_ID
   ) {
     this.epoch = epoch;
+    this.scopeId = scopeId;
     this.fromSeq = fromSeq;
     this.toSeq = toSeq;
     this.states = states;
@@ -474,7 +625,13 @@ export class CommittedBatchImpl implements CommittedChangeBatch {
         changes.push({ resource, kind: "exact", keys: [...st.keys.keys()] });
       }
     }
-    return { epoch: this.epoch, fromSeq: this.fromSeq, toSeq: this.toSeq, changes };
+    return {
+      epoch: this.epoch,
+      scopeId: this.scopeId,
+      fromSeq: this.fromSeq,
+      toSeq: this.toSeq,
+      changes,
+    };
   }
 }
 
@@ -495,7 +652,8 @@ export function projectCommittedBatch(
   graph: CompiledResourceGraph,
   epoch: string,
   seq: number,
-  defaultCoalesceThreshold: number
+  defaultCoalesceThreshold: number,
+  scopeId: string = DEFAULT_SCOPE_ID
 ): CommittedBatchImpl {
   const exactMaps: Map<string, Map<string, unknown>> = new Map();
   const scopeCounts: Map<string, Map<string, number>> = new Map();
@@ -590,7 +748,7 @@ export function projectCommittedBatch(
     }
   }
 
-  return new CommittedBatchImpl(epoch, seq, seq, states);
+  return new CommittedBatchImpl(epoch, seq, seq, states, scopeId);
 }
 
 export function mergeCommittedBatches(
@@ -639,12 +797,14 @@ export function mergeCommittedBatches(
     newer.epoch,
     Math.min(older.fromSeq, newer.fromSeq),
     Math.max(older.toSeq, newer.toSeq),
-    merged
+    merged,
+    newer.scopeId
   );
 }
 
 interface EncodedBatchPayload {
   readonly e: string;
+  readonly s?: string;
   readonly f: number;
   readonly t: number;
   readonly items: ReadonlyArray<
@@ -671,7 +831,13 @@ export function encodeCommittedBatch(batch: CommittedBatchImpl): string {
         : { r, k: "e", th: st.th, ks: [...st.keys.entries()] }
     );
   }
-  return encodeStructured({ e: batch.epoch, f: batch.fromSeq, t: batch.toSeq, items });
+  return encodeStructured({
+    e: batch.epoch,
+    s: batch.scopeId,
+    f: batch.fromSeq,
+    t: batch.toSeq,
+    items,
+  });
 }
 
 export function decodeCommittedBatch(encoded: string): CommittedBatchImpl {
@@ -690,5 +856,5 @@ export function decodeCommittedBatch(encoded: string): CommittedBatchImpl {
           }
     );
   }
-  return new CommittedBatchImpl(p.e, p.f, p.t, states);
+  return new CommittedBatchImpl(p.e, p.f, p.t, states, p.s ?? DEFAULT_SCOPE_ID);
 }

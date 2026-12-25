@@ -60,6 +60,14 @@ export class BatchCoalescer<TBatch> {
     }, this.#windowMs);
   }
 
+  #safeDeliver(batch: TBatch): Promise<void> {
+    return Promise.resolve()
+      .then(() => this.#deliverFn(batch))
+      .catch(() => {
+        // 故障舱兜底：投递回调自身已负责上报 observer，此处物理阻断任何 UnhandledPromiseRejection
+      });
+  }
+
   #scheduleMicrotaskDelivery(batch: TBatch): void {
     let resolveGate!: () => void;
     const gate = new Promise<void>((res) => {
@@ -67,7 +75,7 @@ export class BatchCoalescer<TBatch> {
     });
     this.#inflightDeliveries.add(gate);
     this.#env.queueMicrotask(() => {
-      void this.#deliverFn(batch).finally(() => {
+      void this.#safeDeliver(batch).finally(() => {
         this.#inflightDeliveries.delete(gate);
         resolveGate();
       });
@@ -75,7 +83,7 @@ export class BatchCoalescer<TBatch> {
   }
 
   #dispatchNow(batch: TBatch): void {
-    const p = this.#deliverFn(batch).finally(() => {
+    const p = this.#safeDeliver(batch).finally(() => {
       this.#inflightDeliveries.delete(p);
     });
     this.#inflightDeliveries.add(p);

@@ -52,6 +52,7 @@ export type {
   SavepointRunner,
   StandardSchemaV1,
   StoredIdempotencyRecord,
+  StreamSubscribeOptions,
   SyncIdempotencyStore,
   SyncUnitOfWorkDriver,
   SystemState,
