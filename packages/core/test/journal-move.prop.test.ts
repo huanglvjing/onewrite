@@ -332,4 +332,68 @@ describe("4x4 Closed (op, initialKey, key) Ledger Algebra & Dual-Layer Batch Pro
     }).toThrowError(expect.objectContaining({ code: "EXACT_LEDGER_OVERFLOW" }));
     expect(executedIterations).toBe(51);
   });
+
+  it("restores nested multi-level savepoint Undo-Log across entry updates, version bumps, and bulk summary upgrades (P2-1, P2-2)", () => {
+    const j = new TransactionJournal(3, true, () => {});
+    // Root frame: seed d0 (v1)
+    j.record({
+      kind: "touch",
+      resource: DocRes,
+      key: k("fA", "d0"),
+      op: "create",
+      entityVersion: 1,
+      aspects: ["title"],
+    });
+
+    // Empty stack commitSp/rollbackSp are safe no-ops
+    j.commitSp();
+    expect(j.rollbackSp()).toEqual([]);
+
+    // Outer savepoint SP1: modify d0 -> update, add d1, register rollback
+    j.pushSp();
+    j.addRb(() => {});
+    j.record({
+      kind: "move",
+      resource: DocRes,
+      from: k("fA", "d0"),
+      to: k("fB", "d0"),
+      entityVersion: 2,
+    });
+    j.setVer(FolderRes, { tenantId: "t1", folderId: "fA" }, 10);
+
+    // Nested SP_normal_commit: touches existing d0 & creates d1 WITHOUT bulk upgrade, then commits into SP1
+    j.pushSp();
+    j.record({ kind: "touch", resource: DocRes, key: k("fB", "d0"), op: "update", entityVersion: 3 });
+    j.record({ kind: "touch", resource: DocRes, key: k("fA", "d1"), op: "create" });
+    j.commitSp();
+
+    // Nested SP_normal_rollback: modifies d1 & creates d_temp WITHOUT bulk upgrade, then rolls back
+    j.pushSp();
+    j.record({ kind: "touch", resource: DocRes, key: k("fA", "d1"), op: "update" });
+    j.record({ kind: "touch", resource: DocRes, key: k("fA", "d_temp"), op: "create" });
+    j.setVer(DocRes, k("fA", "d1"), 99);
+    j.rollbackSp();
+    expect(j.entriesOf(DocRes).map((e) => e.serializedKey)).toEqual(["t1:d0", "t1:d1"]);
+
+    // Inner savepoint SP2: modify existing d0 AND push over maxFacts=3 to trigger bulkSummary upgrade inside SP2, then commit SP2 into SP1!
+    j.pushSp();
+    j.addRb(() => {});
+    j.record({ kind: "touch", resource: DocRes, key: k("fB", "d0"), op: "update" });
+    j.record({ kind: "touch", resource: DocRes, key: k("fA", "d2"), op: "create" });
+    j.record({ kind: "touch", resource: DocRes, key: k("fA", "d3"), op: "create" }); // Upgrades DocRes to bulkSummary!
+    j.record({ kind: "touch", resource: DocRes, key: k("fA", "d4"), op: "update" }); // Hits bulkSummary fast path
+    expect(j.isBulkSummary(DocRes)).toBe(true);
+    j.commitSp(); // Hoists bulkUpgrades, versions, deltas & rollbacks into SP1
+
+    expect(j.isBulkSummary(DocRes)).toBe(true);
+
+    // Now rollback SP1 -> must completely restore d0 (create at fA, v1), erase d1..d4 & FolderRes version, and clear bulkSummary!
+    const rbs = j.rollbackSp();
+    expect(rbs).toHaveLength(2);
+    expect(j.isBulkSummary(DocRes)).toBe(false);
+    expect(j.entriesOf(DocRes)).toMatchObject([
+      { serializedKey: "t1:d0", op: "create", key: k("fA", "d0"), entityVersion: 1 },
+    ]);
+    expect(j.entityVersions).toEqual({ "doc:t1:d0": 1 });
+  });
 });

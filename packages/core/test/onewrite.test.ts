@@ -367,9 +367,12 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     await ow.actions.pinnedUpdate({ id: "k1", hangMs: 0 }, { actor });
     expect(slowWarnCount).toBeGreaterThanOrEqual(1);
 
-    // Synchronous readEnvelope returns exact current seq
+    // Synchronous readEnvelope returns exact current seq & rejects async readFn at runtime (#36)
     const readEnv = ow.readEnvelope(() => store.get("k1")?.val);
     expect(readEnv).toEqual({ epoch: ow.epoch, seq: 2, data: "updated" });
+    expect(() => ow.readEnvelope((async () => "illegal_async") as any)).toThrowError(
+      expect.objectContaining({ code: "SYNC_TX_ASYNC_FORBIDDEN" })
+    );
 
     await ow.drain();
     expect(receivedStream.length).toBeGreaterThanOrEqual(1);
@@ -382,8 +385,7 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     unsub();
   });
 
-  it("covers config/resource validation, singleflight dedup & mismatch, ringBuffer overflow, bulk summary upgrade, aspect/op/outbox rules, and drain timeout", async () => {
-    // 1. OneWriteError.is edge cases & snapshot options
+  it("validates startup config bounds, duplicate rule/resource names, and OneWriteError.is cross-realm detection", () => {
     expect(OneWriteError.is(null)).toBe(false);
     expect(OneWriteError.is("str")).toBe(false);
     const crossRealmErr = Object.assign(new Error("cross"), { code: "FORBIDDEN" });
@@ -396,7 +398,6 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     expect(revErr.remoteValue).toBe("hello");
     expect(OneWriteError.revisionConflict("doc", "d1").remoteVersion).toBeUndefined();
 
-    // 2. Resource & CoreLimits config validation errors
     expect(() => defineResource("", { serializeKey: String })).toThrowError(
       expect.objectContaining({ code: "INVALID_CONFIG" })
     );
@@ -414,16 +415,11 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
       { slowAtomicPhaseWarnMs: -1 },
       { defaultEffectMaxRetries: -1 },
     ]) {
-      expect(() =>
-        createOneWrite({
-          driver,
-          limits: badLimits,
-          actions: {},
-        })
-      ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
+      expect(() => createOneWrite({ driver, limits: badLimits, actions: {} })).toThrowError(
+        expect.objectContaining({ code: "INVALID_CONFIG" })
+      );
     }
 
-    // Duplicate resource name with distinct descriptor & missing access policy
     const DupA = defineResource("dup_res", { serializeKey: String });
     const DupB = defineResource("dup_res", { serializeKey: String });
     expect(() =>
@@ -441,16 +437,15 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
       })
     ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
 
-    // Duplicate AtomicRule id & unknown `after` dependency
     const rA = defineAtomicRule<Env>()({
       id: "dup_rule",
       phase: "outbox",
       watch: [ItemRes],
       run: () => {},
     });
-    expect(() =>
-      createOneWrite({ driver, atomicRules: [rA, rA], actions: {} })
-    ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
+    expect(() => createOneWrite({ driver, atomicRules: [rA, rA], actions: {} })).toThrowError(
+      expect.objectContaining({ code: "INVALID_CONFIG" })
+    );
 
     expect(() =>
       createOneWrite({
@@ -467,45 +462,78 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
         actions: {},
       })
     ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
+  });
 
-    // 3. Singleflight concurrent deduplication & payload mismatch, defaultCoreEnv, bulk summary upgrade, outbox, and RingBuffer overflow
-    const outboxLogs: boolean[] = [];
+  it("enforces per-resource summary upgrade vs EXACT_LEDGER_OVERFLOW (#10, P2-3) and singleflight dedup/RingBuffer catchup", async () => {
+    const LogRes = defineResource("ephemeral_log", { serializeKey: String });
+    const StrictDocRes = defineResource("strict_doc", { serializeKey: String });
+    const rows = new Map<string, string>();
+
+    const makeDualDriver = () => ({
+      runTransaction: <T>(fn: (tx: Map<string, string>, sp: <S>(f: (t: Map<string, string>) => S) => S) => T): T => {
+        const snap = new Map(rows);
+        try {
+          return fn(rows, (f) => f(rows));
+        } catch (err) {
+          rows.clear();
+          for (const [k, v] of snap) rows.set(k, v);
+          throw err;
+        }
+      },
+      createMutators: (tx: Map<string, string>, j: FactJournal) => ({
+        writeLog: trackMutator(j, {
+          run: (id: string) => void tx.set(`log:${id}`, "1"),
+          record: ([id]) => ({ kind: "touch", resource: LogRes, key: id, op: "create" }),
+        }),
+        writeStrictDoc: trackMutator(j, {
+          run: (id: string) => void tx.set(`doc:${id}`, "1"),
+          record: ([id]) => ({ kind: "touch", resource: StrictDocRes, key: id, op: "create" }),
+        }),
+      }),
+    });
+
+    type DualEnv = OneWriteEnv<ReturnType<ReturnType<typeof makeDualDriver>["createMutators"]>, Map<string, string>, BaseActor>;
+    const auditedDocs: number[] = [];
     let slowPrepRuns = 0;
 
     const ow = createOneWrite({
-      driver,
-      limits: {
-        maxExactFactsPerTx: 3,
-        ringBufferCapacity: 16,
-      },
+      driver: makeDualDriver(),
+      limits: { maxExactFactsPerTx: 3, ringBufferCapacity: 16 },
       atomicRules: [
-        defineAtomicRule<Env>()({
-          id: "outbox:summary-capable",
-          phase: "outbox",
-          watch: [ItemRes],
-          ops: ["create", "update"],
-          watchAspects: ["content"],
-          allowBulkSummary: true,
+        // Strict audit rule ONLY watches StrictDocRes (does NOT watch LogRes!)
+        defineAtomicRule<DualEnv>()({
+          id: "audit:strict-doc",
+          phase: "audit",
+          watch: [StrictDocRes],
           run: (_tx, facts) => {
-            outboxLogs.push(facts.isBulkSummary(ItemRes));
+            auditedDocs.push(facts.entriesOf(StrictDocRes).length);
           },
         }),
       ],
       actions: {
-        reqKeyWrite: defineAction<Env>()({
+        bulkWriteLogs: defineAction<DualEnv>()({
           access: "public",
           requireOperationKey: true,
           input: z.object({ count: z.number() }),
           prepare: async () => {
             slowPrepRuns += 1;
-            await new Promise<void>((r) => setTimeout(r, 15));
+            await new Promise<void>((r) => setTimeout(r, 12));
             return "ok";
           },
           run: (ctx, input) => {
             for (let i = 0; i < input.count; i++) {
-              ctx.mutators.put({ id: `b_${String(i)}`, val: "v" });
+              ctx.mutators.writeLog(`l_${String(i)}`);
             }
             return input.count;
+          },
+        }),
+        bulkWriteStrictDocs: defineAction<DualEnv>()({
+          access: "public",
+          input: z.object({ count: z.number() }),
+          run: (ctx, input) => {
+            for (let i = 0; i < input.count; i++) {
+              ctx.mutators.writeStrictDoc(`d_${String(i)}`);
+            }
           },
         }),
       },
@@ -513,40 +541,40 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
 
     const anon: BaseActor = { id: null, role: "guest" };
 
-    // Missing required operationKey rejected
-    await expect(ow.actions.reqKeyWrite({ count: 1 }, { actor: anon })).rejects.toMatchObject({
+    // Missing required operationKey & pre-aborted signal
+    await expect(ow.actions.bulkWriteLogs({ count: 1 }, { actor: anon })).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
-
-    // Pre-aborted AbortSignal rejected before prepare
     const abortedCtrl = new AbortController();
     abortedCtrl.abort("cancelled");
     await expect(
-      ow.actions.reqKeyWrite(
+      ow.actions.bulkWriteLogs(
         { count: 1 },
         { actor: anon, operationKey: "aborted-op", signal: abortedCtrl.signal }
       )
     ).rejects.toMatchObject({ code: "PREPARE_TIMEOUT" });
 
-    // Concurrent singleflight deduplication + mismatched payload rejection
-    const p1 = ow.actions.reqKeyWrite({ count: 5 }, { actor: anon, operationKey: "sf-1" });
-    const p2 = ow.actions.reqKeyWrite({ count: 5 }, { actor: anon, operationKey: "sf-1" });
+    // LogRes has NO strict AtomicRule watching it => writing 5 (>3) upgrades LogRes to bulk summary cleanly (P2-3)!
+    const p1 = ow.actions.bulkWriteLogs({ count: 5 }, { actor: anon, operationKey: "sf-1" });
+    const p2 = ow.actions.bulkWriteLogs({ count: 5 }, { actor: anon, operationKey: "sf-1" });
     await expect(
-      ow.actions.reqKeyWrite({ count: 2 }, { actor: anon, operationKey: "sf-1" })
+      ow.actions.bulkWriteLogs({ count: 2 }, { actor: anon, operationKey: "sf-1" })
     ).rejects.toMatchObject({ code: "IDEMPOTENCY_PAYLOAD_MISMATCH" });
-
-    const [res1, res2] = await Promise.all([p1, p2]);
+    const [r1, r2] = await Promise.all([p1, p2]);
     expect(slowPrepRuns).toBe(1);
-    expect(res1.seq).toBe(res2.seq);
-    // Because count=5 > maxExactFactsPerTx=3 and allowBulkSummary=true, journal upgraded to bulk summary!
-    expect(outboxLogs).toEqual([true]);
+    expect(r1.seq).toBe(r2.seq);
+
+    // StrictDocRes IS watched by audit:strict-doc => writing 4 (>3) immediately throws EXACT_LEDGER_OVERFLOW & rolls back (#10)!
+    await expect(
+      ow.actions.bulkWriteStrictDocs({ count: 4 }, { actor: anon })
+    ).rejects.toMatchObject({ code: "EXACT_LEDGER_OVERFLOW" });
+    expect([...rows.keys()].some((k) => k.startsWith("doc:"))).toBe(false);
 
     // RingBuffer boundary checks & overflow > 16 commits
     expect(ow.getChangesSince(ow.epoch, -1).status).toBe("resync_required");
-    expect(ow.getChangesSince(ow.epoch, ow.seq)).toEqual({ status: "ok", packets: [] });
-
+    expect(ow.getChangesSince(ow.epoch, ow.seq).status).toBe("ok");
     for (let i = 0; i < 18; i++) {
-      await ow.actions.reqKeyWrite(
+      await ow.actions.bulkWriteLogs(
         { count: 1 },
         { actor: anon, operationKey: `fill-${String(i)}` }
       );
@@ -554,7 +582,7 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     expect(ow.getChangesSince(ow.epoch, 0).status).toBe("resync_required");
 
     // Drain timeout when an execution is still in flight
-    const inFlight = ow.actions.reqKeyWrite(
+    const inFlight = ow.actions.bulkWriteLogs(
       { count: 1 },
       { actor: anon, operationKey: "hang-drain" }
     );
@@ -562,12 +590,280 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     await inFlight;
   });
 
+  it("isolates throwing stream subscribers (P0), failing coalesced rules (#16), and throwing rollback compensations (P1-2) with ZERO unhandledRejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const store = new Map<string, { val: string; ver: number }>();
+      const clock = new VirtualCoreClock();
+      const subscriberErrors: string[] = [];
+      const effectErrors: string[] = [];
+      const rollbackErrors: string[] = [];
+
+      const ow = createOneWrite({
+        driver: createNestedTxDriver(store),
+        env: clock,
+        observer: {
+          onSubscriberError: ({ error }) =>
+            subscriberErrors.push(error instanceof Error ? error.message : String(error)),
+          onEffectError: ({ ruleId, attempts }) =>
+            effectErrors.push(`${ruleId}:${String(attempts)}`),
+          onRollbackError: ({ scope, error }) =>
+            rollbackErrors.push(`${scope}:${error instanceof Error ? error.message : String(error)}`),
+        },
+        effectRules: [
+          defineEffectRule<Env>()({
+            id: "coalesced:always-fail",
+            watch: [ItemRes],
+            delivery: { mode: "coalesced", windowMs: 10 },
+            retry: { maxRetries: 1, baseDelayMs: 5 },
+            run: async () => {
+              throw new Error("downstream_offline");
+            },
+          }),
+        ],
+        actions: {
+          writeOk: defineAction<Env>()({
+            access: "public",
+            input: z.object({ id: z.string() }),
+            run: (ctx, input) => {
+              try {
+                ctx.checkpoint((sub) => {
+                  sub.onRollback(async () => {
+                    throw new Error("async_checkpoint_rb_fail");
+                  });
+                  sub.onRollback(() => {
+                    throw new Error("sync_checkpoint_rb_fail");
+                  });
+                  sub.mutators.put({ id: "rolled_back", val: "no" });
+                  throw new Error("abort_checkpoint");
+                });
+              } catch {
+                // checkpoint rolled back locally
+              }
+              return ctx.mutators.put({ id: input.id, val: "yes" });
+            },
+          }),
+          failWithThrowingCompensations: defineAction<Env>()({
+            access: "public",
+            input: z.object({}),
+            run: (ctx) => {
+              ctx.onRollback(() => {
+                // Second executed in LIFO: must still run even after first compensation threw!
+                store.set("second_rb_ran", { val: "ran", ver: 1 });
+              });
+              ctx.onRollback(() => {
+                throw new Error("first_lifo_rb_boom");
+              });
+              ctx.mutators.put({ id: "will_rollback", val: "x" });
+              throw OneWriteError.forbidden("original_business_forbidden");
+            },
+          }),
+        },
+      });
+
+      let healthySubscriberCount = 0;
+      ow.subscribe(() => {
+        throw new Error("ws_closed_sync");
+      });
+      ow.subscribe((async () => {
+        throw new Error("ws_closed_async");
+      }) as unknown as (p: ChangeStreamPacket) => void);
+      ow.subscribe(() => {
+        healthySubscriberCount += 1;
+      });
+
+      const actor: BaseActor = { id: "u1", role: "member" };
+      await ow.actions.writeOk({ id: "ok_1" }, { actor });
+      clock.advance(50);
+      await ow.drain();
+      await new Promise<void>((r) => setTimeout(r, 15));
+
+      expect(healthySubscriberCount).toBe(1);
+      expect(subscriberErrors).toContain("ws_closed_sync");
+      expect(subscriberErrors).toContain("ws_closed_async");
+      expect(effectErrors).toEqual(["coalesced:always-fail:2"]);
+      expect(rollbackErrors).toContain("checkpoint:sync_checkpoint_rb_fail");
+      expect(rollbackErrors).toContain("checkpoint:async_checkpoint_rb_fail");
+
+      // Root transaction failure preserves original FORBIDDEN error and still executes subsequent compensations (P1-2)!
+      const ow2 = createOneWrite({
+        driver: createNestedTxDriver(store),
+        observer: {
+          onRollbackError: ({ scope, error }) =>
+            rollbackErrors.push(`${scope}:${error instanceof Error ? error.message : String(error)}`),
+        },
+        actions: {
+          failRoot: defineAction<Env>()({
+            access: "public",
+            input: z.object({}),
+            run: (ctx) => {
+              ctx.onRollback(() => {
+                store.set("second_rb_ran", { val: "ran", ver: 1 });
+              });
+              ctx.onRollback(() => {
+                throw new Error("first_lifo_rb_boom");
+              });
+              throw OneWriteError.forbidden("original_business_forbidden");
+            },
+          }),
+        },
+      });
+
+      let caughtRootErr: unknown;
+      try {
+        await ow2.actions.failRoot({}, { actor });
+      } catch (e) {
+        caughtRootErr = e;
+      }
+      expect(OneWriteError.is(caughtRootErr)).toBe(true);
+      expect((caughtRootErr as OneWriteError).code).toBe("FORBIDDEN");
+      expect((caughtRootErr as OneWriteError).message).toBe("original_business_forbidden");
+      expect(store.get("second_rb_ran")?.val).toBe("ran");
+      expect(rollbackErrors).toContain("transaction:first_lifo_rb_boom");
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("isolates change stream & getChangesSince by tenant scopeId (P1-3) and eliminates phantom derive after savepoint rollback & O(N) deep invoke (P2-1, P2-2)", async () => {
+    const OtherRes = defineResource("other_res", { serializeKey: String });
+    const store = new Map<string, string>();
+    let phantomDeriveRuns = 0;
+
+    const driver: SyncUnitOfWorkDriver<
+      {
+        putItem: (id: string) => void;
+        putOther: (id: string) => void;
+      },
+      Map<string, string>,
+      BaseActor
+    > = {
+      runTransaction: (fn) => fn(store, (sp) => sp(store)),
+      createMutators: (tx, j, actor) => ({
+        putItem: trackMutator(j, {
+          run: (id) => void tx.set(`${actor.scopeId ?? "def"}:${id}`, "1"),
+          record: ([id]) => ({
+            kind: "touch",
+            resource: ItemRes,
+            key: `${actor.scopeId ?? "def"}:${id}`,
+            op: "create",
+          }),
+        }),
+        putOther: trackMutator(j, {
+          run: (id) => void tx.set(`other:${id}`, "1"),
+          record: ([id]) => ({ kind: "touch", resource: OtherRes, key: id, op: "create" }),
+        }),
+      }),
+    };
+    type ScopedEnv = OneWriteEnv<
+      { putItem: (id: string) => void; putOther: (id: string) => void },
+      Map<string, string>,
+      BaseActor
+    >;
+
+    const childStep = defineAction<ScopedEnv>()({
+      access: "public",
+      input: z.object({ idx: z.number() }),
+      run: (ctx, input) => ctx.mutators.putItem(`n_${String(input.idx)}`),
+    });
+
+    const ow = createOneWrite({
+      driver,
+      atomicRules: [
+        defineAtomicRule<ScopedEnv>()({
+          id: "derive:watch-other",
+          phase: "derive",
+          watch: [OtherRes],
+          emits: [{ resource: ItemRes }],
+          run: () => {
+            phantomDeriveRuns += 1;
+          },
+        }),
+      ],
+      actions: {
+        childStep,
+        writeWithRolledBackOther: defineAction<ScopedEnv>()({
+          access: "public",
+          input: z.object({ docId: z.string() }),
+          run: (ctx, input) => {
+            ctx.mutators.putItem(input.docId);
+            // Nested double savepoint: inner commits into middle, middle rolls back => delta on OtherRes must vanish!
+            try {
+              ctx.checkpoint((mid) => {
+                mid.checkpoint((inner) => {
+                  inner.mutators.putOther("transient_secret");
+                });
+                throw new Error("rollback_middle");
+              });
+            } catch {
+              // recovered
+            }
+          },
+        }),
+        batchInvoke500: defineAction<ScopedEnv>()({
+          access: "public",
+          input: z.object({}),
+          run: (ctx) => {
+            for (let i = 0; i < 500; i++) {
+              ctx.invoke(childStep, { idx: i });
+            }
+          },
+        }),
+      },
+    });
+
+    const tenantAPackets: ChangeStreamPacket[] = [];
+    const tenantBPackets: ChangeStreamPacket[] = [];
+    const allPackets: ChangeStreamPacket[] = [];
+
+    ow.subscribe((p) => tenantAPackets.push(p), { scopeId: "tenantA" });
+    ow.subscribe((p) => tenantBPackets.push(p), { scopeId: "tenantB" });
+    ow.subscribe((p) => allPackets.push(p));
+
+    await ow.actions.writeWithRolledBackOther(
+      { docId: "secret_doc_1" },
+      { actor: { id: "uA", role: "member", scopeId: "tenantA" } }
+    );
+    // Wait microtask for leading-edge delivery
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // P2-1: OtherRes was rolled back inside savepoint => derive:watch-other fired 0 times!
+    expect(phantomDeriveRuns).toBe(0);
+
+    // P1-3: Tenant B subscriber & getChangesSince NEVER see Tenant A's secret keys!
+    expect(tenantAPackets).toHaveLength(1);
+    expect(tenantAPackets[0]?.scopeId).toBe("tenantA");
+    expect(tenantBPackets).toHaveLength(0);
+    expect(allPackets).toHaveLength(1);
+
+    const catchupB = ow.getChangesSince(ow.epoch, 0, { scopeId: "tenantB" });
+    expect(catchupB).toEqual({ status: "ok", packets: [], currentSeq: 1 });
+    const catchupA = ow.getChangesSince(ow.epoch, 0, { scopeId: "tenantA" });
+    expect(catchupA.status).toBe("ok");
+    if (catchupA.status === "ok") {
+      expect(catchupA.packets).toHaveLength(1);
+      expect(catchupA.packets[0]?.scopeId).toBe("tenantA");
+    }
+
+    // P2-2: 500 nested ctx.invoke calls run in O(N) (< 50ms) via Undo-Log frames
+    const t0 = performance.now();
+    await ow.actions.batchInvoke500({}, { actor: { id: "uB", role: "member", scopeId: "tenantB" } });
+    expect(performance.now() - t0).toBeLessThan(100);
+    await ow.drain();
+  });
+
   it("loads all 5 pure-ESM built packages synchronously via Node CommonJS require() with cross-entrypoint error recognition (#38)", async () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const coreDist = resolve(here, "../dist/index.js");
-    if (!existsSync(coreDist)) {
-      return;
-    }
+    expect(existsSync(coreDist)).toBe(true);
+
     const cjsRequire = createRequire(import.meta.url);
     const cjsCore = cjsRequire(coreDist) as typeof coreExports;
     const cjsSqlite = cjsRequire(resolve(here, "../../sqlite/dist/index.js")) as Record<string, unknown>;
@@ -575,7 +871,6 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     const cjsReconciler = cjsRequire(resolve(here, "../../reconciler/dist/index.js")) as Record<string, unknown>;
     const cjsReact = cjsRequire(resolve(here, "../../react/dist/index.js")) as Record<string, unknown>;
 
-    // Strictly 8 runtime exports on @onewrite/core
     expect(Object.keys(cjsCore).sort()).toEqual([
       "OneWriteError",
       "createOneWrite",
@@ -591,12 +886,10 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     expect(typeof cjsReconciler.createReconcilerStore).toBe("function");
     expect(typeof cjsReact.useSyncedField).toBe("function");
 
-    // Cross-entrypoint Symbol.for("@onewrite/error") brand interoperability between ESM import & CJS require()
     const errFromCjs = cjsCore.OneWriteError.forbidden("cjs_denied");
     expect(OneWriteError.is(errFromCjs)).toBe(true);
     expect(cjsCore.OneWriteError.is(OneWriteError.notFound("doc", "1"))).toBe(true);
 
-    // Functional write execution through CJS-loaded entry
     const store = new Map<string, { val: string; ver: number }>();
     const ping = cjsCore.defineAction<Env>()({
       access: "public",

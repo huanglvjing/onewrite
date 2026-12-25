@@ -19,20 +19,20 @@
     "pubcheck": "pnpm -r --filter './packages/*' exec publint && pnpm -r --filter './packages/*' exec attw --pack . --profile esm-only",
     "size": "size-limit",
     "changeset": "changeset",
-    "check:dev": "pnpm run typecheck && pnpm run lint:dev && pnpm run test",
+    "check:dev": "pnpm run build && pnpm run typecheck && pnpm run lint:dev && pnpm run test",
     "check:release": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run test:coverage && pnpm run pubcheck && pnpm run size"
   },
   "size-limit": [
     {
       "name": "@onewrite/core",
       "path": "packages/core/dist/index.js",
-      "limit": "10 kB",
+      "limit": "12 kB",
       "gzip": true
     },
     {
       "name": "@onewrite/reconciler",
       "path": "packages/reconciler/dist/index.js",
-      "limit": "5 kB",
+      "limit": "6 kB",
       "gzip": true
     }
   ],

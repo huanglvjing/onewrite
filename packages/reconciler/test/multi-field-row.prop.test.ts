@@ -506,5 +506,40 @@ describe("EntityCoordinator multi-field row serialization & flyweight scaling", 
     releaseGate();
     await pFatal;
     store.clearScope("row:fail_edge");
+
+    // Queued sibling enters IME composition while first column is saving -> pump skips beginInflightSave() === null cleanly!
+    let finishCol1!: () => void;
+    const col1Opt: FieldRegistrationOptions<string> = {
+      entityKey: "row:ime_queue",
+      fieldName: "c1",
+      serverValue: "0",
+      serverVersion: 1,
+      onSave: async (p) => {
+        await new Promise<void>((r) => {
+          finishCol1 = r;
+        });
+        return { newVersion: p.expectedVersion + 1 };
+      },
+    };
+    const col2Opt: FieldRegistrationOptions<string> = {
+      entityKey: "row:ime_queue",
+      fieldName: "c2",
+      serverValue: "0",
+      serverVersion: 1,
+      onSave: async (p) => ({ newVersion: p.expectedVersion + 1 }),
+    };
+
+    store.editField(col1Opt, "1");
+    store.editField(col2Opt, "2");
+    const f1 = store.flushField(col1Opt);
+    // Re-flushing already active inflight field attaches second waiter cleanly
+    const f1Dup = store.flushField(col1Opt);
+    const f2 = store.flushField(col2Opt);
+    await Promise.resolve();
+    // While c1 is inflight and c2 is queued, user starts IME on c2 -> beginInflightSave returns null when dequeued!
+    store.compositionStartField(col2Opt);
+    finishCol1();
+    await Promise.all([f1, f1Dup, f2]);
+    store.clearScope("row:ime_queue");
   });
 });

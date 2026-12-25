@@ -6,7 +6,7 @@ import {
 } from "@onewrite/reconciler";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StrictMode, useState, type ReactElement } from "react";
+import { StrictMode, useEffect, useState, type ReactElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createWatermarkedQueryFn,
@@ -156,12 +156,102 @@ describe("@onewrite/react bindings under StrictMode", () => {
     expect(webkitSaved).toEqual(["前缀：中文输入"]);
   });
 
-  it("mounts 5,000 clean cells with 0 machines (#31) and re-renders TopBarSummary only 3 times across 500 keystrokes (#32)", async () => {
+  it("protects IME & dirty drafts across 10 consecutive remote refreshes while updating clean sibling cells immediately (#26)", () => {
+    const clock = new TestDomClock();
+    const store = createReconcilerStore({ env: clock, config: { defaultDebounceMs: 800 } });
+
+    function DualFieldForm({
+      remoteNote,
+      remoteBadge,
+      ver,
+    }: {
+      readonly remoteNote: string;
+      readonly remoteBadge: string;
+      readonly ver: number;
+    }): ReactElement {
+      const note = useSyncedField<string>({
+        entityKey: "form:26",
+        fieldName: "note",
+        serverValue: remoteNote,
+        serverVersion: ver,
+        onSave: async (p) => ({ newVersion: p.expectedVersion + 1 }),
+      });
+      const cleanBadge = useSyncedField<string>({
+        entityKey: "form:26",
+        fieldName: "badge",
+        serverValue: remoteBadge,
+        serverVersion: ver,
+        onSave: async (p) => ({ newVersion: p.expectedVersion + 1 }),
+      });
+      return (
+        <div>
+          <input aria-label="dirty-note" {...note.inputProps} />
+          <span data-testid="clean-badge">{cleanBadge.value}</span>
+        </div>
+      );
+    }
+
+    const view = render(
+      <StrictMode>
+        <OneWriteProvider store={store}>
+          <DualFieldForm remoteNote="init_note" remoteBadge="badge_0" ver={1} />
+        </OneWriteProvider>
+      </StrictMode>
+    );
+    const input = screen.getByLabelText("dirty-note") as HTMLInputElement;
+
+    // Phase A: 10 remote refreshes during CJK Pinyin IME composition
+    act(() => {
+      fireEvent.focus(input);
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: "init_note_pinyin" } });
+    });
+    for (let i = 1; i <= 10; i++) {
+      view.rerender(
+        <StrictMode>
+          <OneWriteProvider store={store}>
+            <DualFieldForm
+              remoteNote="init_note"
+              remoteBadge={`badge_ime_${String(i)}`}
+              ver={1 + i}
+            />
+          </OneWriteProvider>
+        </StrictMode>
+      );
+    }
+    expect(input.value).toBe("init_note_pinyin");
+    expect(screen.getByTestId("clean-badge").textContent).toBe("badge_ime_10");
+
+    // Phase B: Finish IME into dirty draft, then inject 10 more remote refreshes
+    act(() => {
+      fireEvent.change(input, { target: { value: "用户敲了一半的中文草稿" } });
+      fireEvent.compositionEnd(input);
+    });
+    for (let i = 1; i <= 10; i++) {
+      view.rerender(
+        <StrictMode>
+          <OneWriteProvider store={store}>
+            <DualFieldForm
+              remoteNote="init_note"
+              remoteBadge={`badge_dirty_${String(i)}`}
+              ver={11 + i}
+            />
+          </OneWriteProvider>
+        </StrictMode>
+      );
+    }
+    expect(input.value).toBe("用户敲了一半的中文草稿");
+    expect(screen.getByTestId("clean-badge").textContent).toBe("badge_dirty_10");
+  });
+
+  it("mounts 5,000 clean cells under <StrictMode> with 0 machines & 0 tearing re-renders (#31), and re-renders TopBarSummary only 3 times under <StrictMode> across 500 keystrokes (#32)", async () => {
     const clock = new TestDomClock();
     const store = createReconcilerStore({ env: clock, config: { defaultDebounceMs: 200 } });
     const noopSave: SaveFieldFn<string> = async (p) => ({ newVersion: p.expectedVersion + 1 });
+    let totalCellRenderCalls = 0;
 
     function Cell({ idx }: { readonly idx: number }): ReactElement {
+      totalCellRenderCalls += 1;
       const f = useSyncedField<string>({
         entityKey: `row:${String(idx)}`,
         fieldName: "c",
@@ -173,22 +263,28 @@ describe("@onewrite/react bindings under StrictMode", () => {
     }
 
     const gridView = render(
-      <OneWriteProvider store={store}>
-        <div>
-          {Array.from({ length: 5_000 }, (_, i) => (
-            <Cell key={i} idx={i} />
-          ))}
-        </div>
-      </OneWriteProvider>
+      <StrictMode>
+        <OneWriteProvider store={store}>
+          <div>
+            {Array.from({ length: 5_000 }, (_, i) => (
+              <Cell key={i} idx={i} />
+            ))}
+          </div>
+        </OneWriteProvider>
+      </StrictMode>
     );
     expect(store.activeMachineCount).toBe(0);
+    // In React 19 StrictMode, initial mount invokes each pure component twice (2 * 5,000 = 10,000); tearing or useEffect store mutation would trigger extra post-commit re-renders (> 10,000)!
+    expect(totalCellRenderCalls).toBe(10_000);
     gridView.unmount();
 
-    // Now measure exact TopBarSummary renders across 500 character typing + save lifecycle
-    let summaryRenderCount = 0;
+    // Measure exact TopBarSummary committed renders under <StrictMode>
+    let summaryCommitEffects = 0;
     function TopBar(): ReactElement {
-      summaryRenderCount += 1;
       const s = useReconcilerSummary("editor:");
+      useEffect(() => {
+        summaryCommitEffects += 1;
+      });
       return (
         <div data-testid="summary">
           {s.dirtyCount}:{s.inflightCount}
@@ -212,12 +308,14 @@ describe("@onewrite/react bindings under StrictMode", () => {
     }
 
     render(
-      <OneWriteProvider store={store}>
-        <TopBar />
-        <Editor />
-      </OneWriteProvider>
+      <StrictMode>
+        <OneWriteProvider store={store}>
+          <TopBar />
+          <Editor />
+        </OneWriteProvider>
+      </StrictMode>
     );
-    const baselineRenders = summaryRenderCount;
+    const baselineCommits = summaryCommitEffects;
     const editorInput = screen.getByLabelText("editor-input");
 
     let acc = "";
@@ -228,8 +326,8 @@ describe("@onewrite/react bindings under StrictMode", () => {
         clock.advance(20);
       }
     });
-    // Transition #1: dirty 0 -> 1
-    expect(summaryRenderCount - baselineRenders).toBe(1);
+    // Transition #1: dirty 0 -> 1 (middle 499 keystrokes caused ZERO TopBar commits!)
+    expect(summaryCommitEffects - baselineCommits).toBe(1);
 
     await act(async () => {
       clock.advance(200);
@@ -237,7 +335,7 @@ describe("@onewrite/react bindings under StrictMode", () => {
       await Promise.resolve();
     });
     // Transition #2 (inflight 0 -> 1) + Transition #3 (settled back to 0:0) => total 3!
-    expect(summaryRenderCount - baselineRenders).toBe(3);
+    expect(summaryCommitEffects - baselineCommits).toBe(3);
   });
 
   it("integrates with TanStack Query v5 without cold-cache undefined errors or stale slow-read regressions (#34, #35) and guards unsaved scope (#33)", async () => {
@@ -250,6 +348,7 @@ describe("@onewrite/react bindings under StrictMode", () => {
 
     let currentResponse = { epoch: "e1", seq: 10, data: "doc_v10" };
     let refetchTriggered = 0;
+    let invalidationCallbackCount = 0;
 
     // Invalidation at seq=11 arrives BEFORE initial cold-cache query resolves at seq=10
     watermark.applyStreamPacket({
@@ -265,6 +364,7 @@ describe("@onewrite/react bindings under StrictMode", () => {
 
       useStreamInvalidation({
         onResourceChanges: () => {
+          invalidationCallbackCount += 1;
           void queryClient.invalidateQueries({ queryKey: ["doc", "d1"] });
         },
         onFullResync: () => {
@@ -281,6 +381,10 @@ describe("@onewrite/react bindings under StrictMode", () => {
           fetchEnvelope: async () => currentResponse,
           onBackgroundRefetchNeeded: () => {
             refetchTriggered += 1;
+            currentResponse = { epoch: "e1", seq: 11, data: "doc_v11_auto_refetched" };
+            setTimeout(() => {
+              void queryClient.refetchQueries({ queryKey: ["doc", "d1"] });
+            }, 0);
           },
         }),
       });
@@ -320,11 +424,26 @@ describe("@onewrite/react bindings under StrictMode", () => {
       </QueryClientProvider>
     );
 
+    // Cold cache initially accepted seq=10 (isError === false) AND automatically background-refetched to seq=11 (#34)!
     await waitFor(() => {
-      expect(screen.getByTestId("q-data").textContent).toBe("doc_v10");
+      expect(screen.getByTestId("q-data").textContent).toBe("doc_v11_auto_refetched");
     });
     expect(screen.getByTestId("q-err").textContent).toBe("false");
-    expect(refetchTriggered).toBeGreaterThanOrEqual(1);
+    expect(refetchTriggered).toBe(1);
+
+    // Deterministic waitForSeq (#37): wait without sleep() and assert invalidation callback already ran upon resolution
+    const beforeInvalidations = invalidationCallbackCount;
+    const waitSeq18 = watermark.waitForSeq(18);
+    act(() => {
+      watermark.applyStreamPacket({
+        epoch: "e1",
+        fromSeq: 18,
+        toSeq: 18,
+        changes: [{ resource: "doc", kind: "exact", keys: ["d1"] }],
+      });
+    });
+    await waitSeq18;
+    expect(invalidationCallbackCount).toBe(beforeInvalidations + 1);
 
     // Advance query to seq=15, then return stale slow read seq=12 -> UI must NOT regress to v12 or flip isError!
     currentResponse = { epoch: "e1", seq: 15, data: "doc_v15" };

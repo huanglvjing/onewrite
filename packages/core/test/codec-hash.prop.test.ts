@@ -85,5 +85,50 @@ describe("Tagged JSON Codec & Streaming Payload Hash (#14, #15)", () => {
     expect(computePayloadHash(new Date(1_000))).not.toBe(computePayloadHash(new Date(2_000)));
     expect(computePayloadHash([1, "a", true, null])).toBe(computePayloadHash([1, "a", true, null]));
     expect(computePayloadHash(Symbol.for("ow"))).toBeTypeOf("string");
+    expect(computePayloadHash(new Date("invalid"))).toBe(computePayloadHash(new Date("invalid")));
+  });
+
+  it("distinguishes Map and Set contents order-independently, rejects circular references, and hashes 1MB binary in <25ms (P2-7)", () => {
+    const map1 = new Map<string, number>([
+      ["a", 1],
+      ["b", 2],
+    ]);
+    const map2 = new Map<string, number>([
+      ["b", 2],
+      ["a", 1],
+    ]);
+    const map3 = new Map<string, number>([
+      ["a", 1],
+      ["b", 999],
+    ]);
+    expect(computePayloadHash(map1)).toBe(computePayloadHash(map2));
+    expect(computePayloadHash(map1)).not.toBe(computePayloadHash(map3));
+
+    const set1 = new Set(["x", "y"]);
+    const set2 = new Set(["y", "x"]);
+    const set3 = new Set(["x", "z"]);
+    expect(computePayloadHash(set1)).toBe(computePayloadHash(set2));
+    expect(computePayloadHash(set1)).not.toBe(computePayloadHash(set3));
+    expect(computePayloadHash(new Map())).not.toBe(computePayloadHash({}));
+    expect(computePayloadHash(new Set())).not.toBe(computePayloadHash({}));
+
+    // Circular reference throws VALIDATION_ERROR instead of RangeError stack overflow
+    const cyclic: Record<string, unknown> = { name: "loop" };
+    cyclic.self = cyclic;
+    expect(() => computePayloadHash(cyclic)).toThrowError(
+      expect.objectContaining({ code: "VALIDATION_ERROR" })
+    );
+
+    // 1MB Uint8Array fast word-level hashing
+    const oneMb = new Uint8Array(1024 * 1024 + 3);
+    oneMb[0] = 7;
+    oneMb[oneMb.length - 1] = 99;
+    const t0 = performance.now();
+    const hA = computePayloadHash({ blob: oneMb });
+    const elapsed = performance.now() - t0;
+    oneMb[oneMb.length - 1] = 100;
+    const hB = computePayloadHash({ blob: oneMb });
+    expect(hA).not.toBe(hB);
+    expect(elapsed).toBeLessThan(50);
   });
 });

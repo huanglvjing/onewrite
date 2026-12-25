@@ -18,6 +18,7 @@ import {
   attachSqliteAuditor,
   createFakeClock,
   createOneWriteBoundaryRule,
+  SqliteAuditorError,
   verifyActionCatalog,
 } from "../src/index.ts";
 
@@ -260,28 +261,40 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
       { actor }
     );
 
-    // 3. Spoofed fromFolderId (client lied "fB" when DB truth was "fA") is caught BEFORE COMMIT and physically rolled back! (#03, #13)
+    // 3. Spoofed fromFolderId (client lied "fB" when DB truth was "fA") is caught BEFORE COMMIT with structured auditorCode and physically rolled back! (#03, #13, P2-5)
     await expect(
       ow.actions["doc.spoofMove"](
         { docId: "d1", spoofedFrom: "fB", toFolderId: "fB" },
         { actor }
       )
-    ).rejects.toThrow(/AUDITOR_PARENT_FK_MISMATCH/);
+    ).rejects.toMatchObject({
+      code: "INVALID_CONFIG",
+      auditorCode: "AUDITOR_PARENT_FK_MISMATCH",
+      tableName: "docs",
+    });
     expect(
       (db.prepare("SELECT folder_id FROM docs WHERE id = 'd1'").get() as { folder_id: string })
         .folder_id
     ).toBe("fA");
 
-    // 4. Untracked raw SQL UPDATE caught BEFORE COMMIT and physically rolled back! (#13)
-    await expect(ow.actions["doc.sneaky"]({ docId: "d1" }, { actor })).rejects.toThrow(
-      /AUDITOR_UNTRACKED_WRITE/
-    );
+    // 4. Untracked raw SQL UPDATE caught BEFORE COMMIT with structured auditorCode! (#13, P2-5)
+    let sneakyErr: unknown;
+    try {
+      await ow.actions["doc.sneaky"]({ docId: "d1" }, { actor });
+    } catch (e) {
+      sneakyErr = e;
+    }
+    expect(SqliteAuditorError.is(sneakyErr)).toBe(true);
+    expect((sneakyErr as SqliteAuditorError).auditorCode).toBe("AUDITOR_UNTRACKED_WRITE");
     expect(
       (db.prepare("SELECT title FROM docs WHERE id = 'd1'").get() as { title: string }).title
     ).toBe("Replaced");
 
-    // 5. Writing to unmapped table `secret_unmapped` throws UNMAPPED_TABLE_WRITE and rolls back! (#04)
-    await expect(ow.actions["doc.unmapped"]({}, { actor })).rejects.toThrow(/UNMAPPED_TABLE_WRITE/);
+    // 5. Writing to unmapped table `secret_unmapped` throws UNMAPPED_TABLE_WRITE and rolls back! (#04, P2-5)
+    await expect(ow.actions["doc.unmapped"]({}, { actor })).rejects.toMatchObject({
+      auditorCode: "UNMAPPED_TABLE_WRITE",
+      tableName: "secret_unmapped",
+    });
     expect(db.prepare("SELECT COUNT(*) as c FROM secret_unmapped").get()).toEqual({ c: 0 });
 
     // 6. Catalog verifier validates mandatory access policies and runs unauthorized & rollback probes
@@ -439,7 +452,7 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
     type EdgeEnv = OneWriteEnv<any, SyncSqlDatabase, WorkspaceActor>;
     const publicPing = defineAction<EdgeEnv>()({
       access: "public",
-      input: z.object({ mode: z.enum(["pk_rename", "multi_fold", "phantom", "op_mismatch"]) }),
+      input: z.object({ mode: z.enum(["pk_rename", "multi_fold", "touch_existing", "phantom", "op_mismatch"]) }),
       run: (ctx, input) => ctx.mutators.execCase(input.mode),
     });
 
@@ -448,7 +461,7 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
         edgeDb,
         (tx: SyncSqlDatabase, journal: FactJournal, _actor: WorkspaceActor) => ({
           execCase: trackMutator(journal, {
-            run: (m: "pk_rename" | "multi_fold" | "phantom" | "op_mismatch") => {
+            run: (m: "pk_rename" | "multi_fold" | "touch_existing" | "phantom" | "op_mismatch") => {
               if (m === "pk_rename") {
                 tx.prepare("INSERT INTO single_pk (id, val) VALUES ('old', 'v')").run();
                 tx.prepare("UPDATE single_pk SET id = 'new' WHERE id = 'old'").run();
@@ -463,6 +476,8 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
                 tx.prepare("UPDATE single_pk SET val = 'u2' WHERE id = 'new'").run();
                 tx.prepare("UPDATE rowid_only SET val = 'ru' WHERE rowid = 1").run();
                 tx.prepare("DELETE FROM rowid_only WHERE rowid = 1").run();
+              } else if (m === "touch_existing") {
+                tx.prepare("UPDATE single_pk SET val = 'after_ddl' WHERE id = 'new'").run();
               } else if (m === "op_mismatch") {
                 tx.prepare("UPDATE single_pk SET val = 'v2' WHERE id = 'new'").run();
               }
@@ -481,6 +496,9 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
                   { kind: "touch", resource: SingleRes, key: "new", op: "update" },
                   { kind: "touch", resource: RowidRes, key: "1", op: "delete" },
                 ];
+              }
+              if (m === "touch_existing") {
+                return { kind: "touch", resource: SingleRes, key: "new", op: "update" };
               }
               if (m === "phantom") {
                 return { kind: "touch", resource: SingleRes, key: "ghost", op: "create" };
@@ -511,12 +529,26 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
 
     await edgeOw.actions.ping({ mode: "pk_rename" }, { actor: guest });
     await edgeOw.actions.ping({ mode: "multi_fold" }, { actor: guest });
-    await expect(edgeOw.actions.ping({ mode: "phantom" }, { actor: guest })).rejects.toThrow(
-      /AUDITOR_PHANTOM_FACT/
-    );
-    await expect(edgeOw.actions.ping({ mode: "op_mismatch" }, { actor: guest })).rejects.toThrow(
-      /AUDITOR_OP_MISMATCH/
-    );
+    await expect(edgeOw.actions.ping({ mode: "phantom" }, { actor: guest })).rejects.toMatchObject({
+      auditorCode: "AUDITOR_PHANTOM_FACT",
+    });
+    await expect(
+      edgeOw.actions.ping({ mode: "op_mismatch" }, { actor: guest })
+    ).rejects.toMatchObject({
+      auditorCode: "AUDITOR_OP_MISMATCH",
+    });
+
+    // Dynamic DDL table created AFTER attachSqliteAuditor throws AUDITOR_DDL_AFTER_ATTACH until refreshTriggers() is called (P2-5)
+    edgeDb.exec("CREATE TABLE late_ddl_table (id TEXT PRIMARY KEY)");
+    await expect(
+      edgeOw.actions.ping({ mode: "touch_existing" }, { actor: guest })
+    ).rejects.toMatchObject({
+      auditorCode: "AUDITOR_DDL_AFTER_ATTACH",
+      tableName: "late_ddl_table",
+    });
+    edgeAuditor.refreshTriggers();
+    expect(edgeAuditor.auditedTables).toContain("late_ddl_table");
+    await edgeOw.actions.ping({ mode: "touch_existing" }, { actor: guest });
 
     edgeAuditor.detach();
     edgeDb.close();

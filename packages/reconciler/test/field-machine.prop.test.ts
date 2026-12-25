@@ -267,6 +267,83 @@ describe("FieldStateMachine & ReconcilerStore formal E1-E12 transitions", () => 
     store.syncServerSnapshot({ ...opts, serverValue: "try3_latest", serverVersion: 2 });
     expect(store.activeMachineCount).toBe(0);
     unsub();
+
+    // Plain HTTP 409 / 403 WITHOUT `code` field also skip retries immediately (L2 protocol / P2-4), while 429 retries!
+    let httpAttempts = 0;
+    let httpStatusToThrow = 409;
+    const httpOpts: FieldRegistrationOptions<string> = {
+      entityKey: "doc:http_status",
+      serverValue: "base",
+      serverVersion: 1,
+      onSave: async () => {
+        httpAttempts += 1;
+        throw { status: httpStatusToThrow, message: `HTTP ${String(httpStatusToThrow)}` };
+      },
+    };
+    const httpKey = buildFieldCompositeKey("doc:http_status");
+    const unsubHttp = store.subscribeField(httpKey, () => {});
+
+    store.editField(httpOpts, "edit_409");
+    env.advanceBy(100);
+    await flushMicrotasks();
+    expect(httpAttempts).toBe(1);
+    expect(store.getFieldSnapshot<string>(httpKey)?.isRetrying).toBe(false);
+    expect(store.getFieldSnapshot<string>(httpKey)?.error?.attempts).toBe(1);
+    env.advanceBy(5_000);
+    await flushMicrotasks();
+    expect(httpAttempts).toBe(1); // 0 retries on plain HTTP 409!
+
+    httpStatusToThrow = 429; // Too Many Requests IS retryable
+    store.editField(httpOpts, "edit_429");
+    env.advanceBy(100);
+    await flushMicrotasks();
+    expect(httpAttempts).toBe(2);
+    expect(store.getFieldSnapshot<string>(httpKey)?.isRetrying).toBe(true);
+    store.clearScope("doc:http_status");
+    unsubHttp();
+  });
+
+  it("fast-forwards baseVersion silently when sibling column updates row version while dirty field baseValue is unchanged (#23)", async () => {
+    const env = new ManualClockEnv();
+    const store = createReconcilerStore({ env, config: { defaultDebounceMs: 400 } });
+    const saves: SaveFieldParams<string>[] = [];
+
+    const noteOpts: FieldRegistrationOptions<string> = {
+      entityKey: "row:23",
+      fieldName: "note",
+      serverValue: "original_note",
+      serverVersion: 5,
+      onSave: async (p) => {
+        saves.push(p);
+        return { newVersion: p.expectedVersion + 1 };
+      },
+    };
+    const key = buildFieldCompositeKey("row:23", "note");
+    const unsub = store.subscribeField(key, () => {});
+
+    // User edits note locally (dirty, baseVersion = 5, debounce pending)
+    store.editField(noteOpts, "user_draft_note");
+    expect(store.getFieldSnapshot<string>(key)?.baseVersion).toBe(5);
+
+    // Background AI modifies sibling column `priority` -> row version jumps to 6, `note` value is still "original_note"
+    store.syncServerSnapshot({
+      ...noteOpts,
+      serverValue: "original_note",
+      serverVersion: 6,
+    });
+
+    const afterFastForward = store.getFieldSnapshot<string>(key)!;
+    expect(afterFastForward.baseVersion).toBe(6);
+    expect(afterFastForward.localValue).toBe("user_draft_note");
+    expect(afterFastForward.conflict).toBeNull();
+
+    // Debounce fires -> sends expectedVersion: 6 cleanly without false conflict!
+    env.advanceBy(400);
+    await flushMicrotasks();
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.expectedVersion).toBe(6);
+    expect(saves[0]?.value).toBe("user_draft_note");
+    unsub();
   });
 
   it("supports maxWaitMs, validation blocking, flushOnBlur, and all 3 conflict resolution actions (#25)", async () => {
