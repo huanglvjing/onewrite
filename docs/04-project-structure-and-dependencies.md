@@ -29,11 +29,11 @@
 
 | 子包名 | 所属层与阶段 | 外部运行时依赖 | `peerDependencies` | 职责与体积上限（实测后锁定防退化） |
 | :--- | :---: | :---: | :--- | :--- |
-| **`@onewrite/core`** | 写侧 · Phase 1 | **无 (`{}`)** | 无 | 同步事务工作单元执行壳、4×4 净折叠双层账本、三阶规则、复合幂等与可观测钩子（`< 10 KB min+gzip`） |
-| **`@onewrite/sqlite`** | 写侧 · Phase 1 | **无**（仅引 `core`） | 无（纯鸭子接口） | 零依赖兼容 `node:sqlite`、`better-sqlite3`、`bun:sqlite` 与持久化幂等存储 |
-| **`@onewrite/testing`** | 写侧 · Phase 1 | **无**（仅引 `core`） | 无 | `FakeClock`、`onBeforeCommit` + `TEMP TRIGGER` 新旧行对账器（未映射表默认报错）、目录校验器、ESLint 边界规则 |
-| **`@onewrite/reconciler`** | 读侧 · Phase 2 | **无 (`{}`)** | 无 | `EntityCoordinator` 同行串行队列、E1～E12 字段状态机、享元池与单调读水位追踪器（`< 5 KB min+gzip`） |
-| **`@onewrite/react`** | 读侧 · Phase 2 | **无**（仅引 `reconciler`） | `react: ">=18.0.0"`<br>`@tanstack/react-query: ">=5.0.0"` (optional) | React 18/19 `useSyncExternalStore` 绑定与跨浏览器 IME `inputProps` 封装 |
+| **`@onewrite/core`** | 写侧 · Phase 2 | **无 (`{}`)** | 无 | 同步事务工作单元执行壳、4×4 净折叠双层账本、三阶规则、按租户隔离流、复合幂等与可观测钩子（预算 `< 12 KB min+gzip`，实测 `10.86 KB`） |
+| **`@onewrite/sqlite`** | 写侧 · Phase 2 | **无**（仅引 `core`） | 无（纯鸭子接口） | 零依赖兼容 `node:sqlite`、`better-sqlite3`、`bun:sqlite` 与持久化幂等存储 |
+| **`@onewrite/testing`** | 写侧 · Phase 2 | **无**（仅引 `core`） | 无 | `FakeClock`、`onBeforeCommit` + `TEMP TRIGGER` 新旧行对账器（结构化 `SqliteAuditorError`）、目录校验器、ESLint 边界规则 |
+| **`@onewrite/reconciler`** | 读侧 · Phase 1 | **无 (`{}`)** | 无 | `EntityCoordinator` 同行串行队列、E1～E12 字段状态机、享元池与单调读水位追踪器（预算 `< 6 KB min+gzip`，实测 `5.03 KB`） |
+| **`@onewrite/react`** | 读侧 · Phase 1 | **无**（仅引 `reconciler`） | `react: ">=18.0.0"`<br>`@tanstack/react-query: ">=5.0.0"` (optional) | React 18/19 `useSyncExternalStore` 绑定与跨浏览器 IME `inputProps` 封装 |
 
 ### 2. 根工作区开发工具链基线（稳健兼容优先）
 
@@ -41,15 +41,15 @@
 | :--- | :--- | :--- |
 | **`pnpm`** (`packageManager`) | `>= 10.0.0` | Monorepo 工作区与 `catalog:` 依赖版本统一管理 |
 | **`typescript`** | `^6.0.3` | **关键兼容决策**：TypeScript 7（Go 原生版 `tsgo`）移除了传统 JS 编程编译器 API（`ts.createProgram`），直接升至 `7.x` 会导致依赖该 API 的 `typescript-eslint`、`knip`、`attw` 与类型测试挂死。因此在根开发依赖中使用 **`typescript ^6.0.3`** 保障全套静态分析链路 100% 稳定运行（5 个核心包编译仅需 `< 1s`），可按需将 `@typescript/native` 作为可选 CLI 辅助验证 |
-| **`tsdown`** | `^0.23.0` | 基于 Rolldown / Oxc 输出纯 ESM 产物与 `.d.ts`（配合子包 `tsconfig.lib.json` 的 `isolatedDeclarations: true`） |
-| **`vitest`** + **`@vitest/coverage-v8`** | `^4.1.0` | 根 `vitest.config.ts` (`test.projects`) 统一承载单测、`--typecheck` 类型断言测试、覆盖率与 `vitest bench` |
-| **`fast-check`** | `^5.0.0` | 属性随机序列测试（覆盖合法/非法账本折叠序列、同行多列编辑与乱序回包；留意 v5 早期小版本补丁更新） |
-| **`eslint`** + **`typescript-eslint`** | `^9.25.0` / `^8.30.0` | 有意固定在成熟的 **ESLint 9.x Flat Config** 线，确保与下方 `boundaries` 及 `import-x` 插件生态稳定兼容（待全套插件完成 ESLint 10 适配后再升级） |
-| **`eslint-plugin-boundaries`** + **`eslint-plugin-import-x`** + **`eslint-import-resolver-typescript`** | 最新兼容版 | `boundaries` 锁死 `L0 -> L3` 单向分层；`import-x/no-cycle` 拦截同层文件循环引用 |
-| **`knip`** | `^5.50.0` | 封版阶段扫描孤立文件、未引用导出与死类型 |
-| **`@arethetypeswrong/cli`** + **`publint`** | `^0.18.0` / `^0.3.0` | 校验纯 ESM `exports` 与 `.d.ts` 类型解析合规性 |
-| **`size-limit`** + **`@size-limit/preset-small-lib`** | `^11.2.0` | 锁定实测包体积基线，防止后续迭代异常膨胀 |
-| **`@changesets/cli`** | `^2.28.0` | 多包版本管理、变更日志与 `--provenance` 发布 |
+| **`tsdown`** | `^0.23.12` | 基于 Rolldown / Oxc 输出纯 ESM 产物与 `.d.ts`（配合子包 `tsconfig.lib.json` 的 `isolatedDeclarations: true`） |
+| **`vitest`** + **`@vitest/coverage-v8`** | `^5.1.2` | 根 `vitest.config.ts` (`test.projects`) 统一承载单测、`--typecheck` 类型断言测试、覆盖率与 `vitest bench` |
+| **`fast-check`** | `^5.0.1` | 属性随机序列测试（覆盖合法/非法账本折叠序列、同行多列编辑与乱序回包） |
+| **`eslint`** + **`typescript-eslint`** | `^9.39.4` / `^8.77.0` | 有意固定在成熟的 **ESLint 9.x Flat Config** 线，确保与下方 `boundaries` 及 `import-x` 插件生态稳定兼容 |
+| **`eslint-plugin-boundaries`** + **`eslint-plugin-import-x`** + **`eslint-import-resolver-typescript`** | `^7.4.5` / `^4.20.4` / `^4.4.6` | `boundaries` 锁死 `L0 -> L3` 单向分层；`import-x/no-cycle` 拦截同层文件循环引用 |
+| **`knip`** | `^6.58.0` | 封版阶段 `--strict` 扫描孤立文件、未引用导出、未声明依赖与死类型 |
+| **`@arethetypeswrong/cli`** + **`publint`** | `^0.18.6` / `^0.3.25` | 校验纯 ESM `exports` 与 `.d.ts` 类型解析合规性 |
+| **`size-limit`** + **`@size-limit/preset-small-lib`** | `^14.3.0` | 锁定实测包体积防退化基线（`core <= 12 KB`、`reconciler <= 6 KB`） |
+| **`@changesets/cli`** | `^3.2.0` | 多包版本管理、变更日志与 `--provenance` 发布 |
 
 ---
 
@@ -124,7 +124,7 @@ oneWrite/
 │   │   ├── tsdown.config.ts
 │   │   ├── src/
 │   │   │   ├── types.ts                   # [L0] 全量公共接口、StandardSchemaV1、SyncDriver/Idempotency/Observer SPI
-│   │   │   ├── errors.ts                  # [L0] ErrorCode 17 项联合类型与带 Symbol 标记的 OneWriteError
+│   │   │   ├── errors.ts                  # [L0] ErrorCode 18 项联合类型与带 Symbol 标记的 OneWriteError
 │   │   │   ├── env.ts                     # [L0] Web Standard 时钟 / 定时器 / randomUUID 注入层
 │   │   │   ├── config.ts                  # [L0] CoreLimitsConfig 默认阈值与启动校验器
 │   │   │   ├── codec.ts                   # [L1] Tagged JSON 编解码（支持 BigInt / Date / Uint8Array）
@@ -179,7 +179,7 @@ oneWrite/
 │           └── auditor.test.ts
 │
 └── examples/
-    ├── virtual-grid-board/                # [Stage 0 / 前端样板] 零后端依赖大表格同行多列连续编辑 + 改邻列 + 中文拼音输入
+    ├── virtual-grid-board/                # [Stage 0 / 前端可独立运行 Vite 样板] 5,000 单元格享元挂载 + 同行多列连续编辑 + AI 改邻列 + 中文拼音输入
     └── desktop-doc-workspace/             # [写侧样板] 桌面工作台多角色跨目录移动文档、自动审计、缓存清理与触发器对账
 ```
 
@@ -218,6 +218,7 @@ oneWrite/
 ## 四、 双档渐进质量门禁
 
 1. **日常开发迭代档（`pnpm check:dev` —— Stage 0 与日常重构期每轮必跑）**：
+   - 先执行 `pnpm run build` 生成最新 `dist`（保障 `#38` 双入口加载验证在全新克隆仓库同样真实生效）；
    - **`tsc --noEmit` + `vitest typecheck`（执行 `types.test-d.ts`，确保类型推断零 `any` 退化）**；
    - `eslint` 核心架构边界：拦截跨层逆向引用（`boundaries`）、循环依赖（`import-x/no-cycle`）及 `core / reconciler` 误引 `node:*` 模块；
    - `vitest run` 运行单测、属性测试与 SQLite `TEMP TRIGGER` 对账测试。

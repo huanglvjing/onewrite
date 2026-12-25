@@ -11,7 +11,7 @@
 每次调用 `await ow.actions[name](rawInput, meta)` 时，内核严格按以下顺序推进（消除“鉴权函数需要校验后强类型入参”的顺序矛盾）：
 
 1. **运行态拦截**：检查实例是否处于 `draining`（停机排空中）、`maintenance` 或 `readonly` 状态。
-2. **`requireOperationKey` 检查与原始入参哈希**：若 `spec.requireOperationKey === true` 而 `meta.operationKey` 缺失，立即抛 `VALIDATION_ERROR`；若携带了 `operationKey`，**对未经 Schema 转换的 `rawInput` 计算确定性流式哈希 `payloadHash`**（避免动态默认值如 `default(() => Date.now())` 破坏重试哈希一致性）。
+2. **`requireOperationKey` 检查与原始入参哈希**：若 `spec.requireOperationKey === true` 而 `meta.operationKey` 缺失，立即抛 `VALIDATION_ERROR`；若携带了 `operationKey`，**对未经 Schema 转换的 `rawInput` 计算确定性流式哈希 `payloadHash`**（支持键值顺序无关的 `Map`/`Set`、循环引用检测抛 `VALIDATION_ERROR` 以及基于 32 位 `DataView` 混合的快速 `Uint8Array` 摘要，避免动态默认值如 `default(() => Date.now())` 破坏重试哈希一致性）。
 3. **`StandardSchemaV1` 入参校验**：校验并解析出强类型 `parsedInput`（若校验失败立即抛 `VALIDATION_ERROR`）。
 4. **默认拒绝（Fail-Closed）`AccessPolicy` 与全局 `GuardRule` 鉴权**：
    - 未登录匿名调用方约定传入 `actor: { id: null, role: "anonymous" }`；
@@ -25,16 +25,16 @@
 7. **同步事务工作单元（`BEGIN IMMEDIATE ... COMMIT`）**：
    - `ActionContext` **仅暴露 `{ mutators, actor, invoke, checkpoint, onRollback }`，不暴露裸 `tx`**；
    - `driver.createMutators(tx, journal, actor)` 直接将已认证的 `actor` 注入仓储，SQL 租户条件直接取自 `actor.scopeId`；
-   - 依次执行：锁内复查 `idempotencyStore.findInTx` ──▶ 校验 `pin` 版本 ──▶ `Action.run` ──▶ 四阶段 `AtomicRule`（`derive -> version -> audit -> outbox`）──▶ `idempotencyStore.saveInTx` ──▶ **`observer.onBeforeCommit(tx, exactFacts)`（供测试期触发器对账器在提交前校验）** ──▶ `COMMIT`。
-8. **提交后双通道分发**：`COMMIT` 成功后同步推进 `seq` 并写入 `512` 槽 `RingBuffer`，并行执行 `immediate` 规则（`await` 完成后更新 `markEffectsDone` 并向调用方返回 `MutationReceipt`）与 `coalesced` 冷却合流推送。
+   - 依次执行：锁内复查 `idempotencyStore.findInTx` ──▶ 校验 `pin` 版本 ──▶ `Action.run` ──▶ 四阶段 `AtomicRule`（`derive` 超过 `maxCascadeDepth` 仍有待触发下游派生规则时立即抛 `CASCADE_DEPTH_EXCEEDED` 回滚，绝不静默截断 -> `version` -> `audit` -> `outbox`）──▶ `idempotencyStore.saveInTx` ──▶ **`observer.onBeforeCommit(tx, exactFacts)`（供测试期触发器对账器在提交前校验）** ──▶ `COMMIT`。
+8. **提交后按租户隔离双通道分发**：`COMMIT` 成功后同步推进 `seq` 并将携带当前 `scopeId` 的批次写入 `512` 槽 `RingBuffer`，并行执行 `immediate` 规则（`await` 完成后更新 `markEffectsDone` 并向调用方返回 `MutationReceipt`）与按 `scopeId` 分桶的 `coalesced` 冷却合流推送。每个 `ow.subscribe` 监听器运行在独立同步/异步故障舱内，单个监听器抛错或返回 rejected Promise 绝不崩溃进程、不阻断后续监听器与 `drain()`，并上报至 `observer.onSubscriberError`。
 
 ### 2. `ctx.invoke(subAction, subInput)` 嵌套调用语义
 
 在同步事务内部调用 `ctx.invoke(subAction, subInput)` 时遵循以下明确规则：
 - **静态与运行时禁 `prepare`**：被嵌套调用的 `subAction` **不得声明异步 `prepare` 钩子**（在 TypeScript 类型层通过 `ActionBlueprint<TEnv, TIn, TOut, false>` 编译期直接拦截；运行时若强行传入亦立即抛 `NESTED_PREPARE_FORBIDDEN`）。
 - **执行的步骤**：① 同步执行 `subAction.input` Schema 校验（若某异步 Schema 返回 Promise 则抛 `SYNC_TX_ASYNC_FORBIDDEN`）；② 执行 `subAction.access` 与全局 `guards` 鉴权；③ 开启 SQLite `SAVEPOINT` 并压入子账本栈帧运行 `subAction.run`：
-  - 成功返回：`RELEASE SAVEPOINT`，将子栈帧事实按 4×4 折叠表归并入父栈帧，将子栈帧登记的 `onRollback` 补偿上移至父栈帧（以便外层事务后续失败时仍能回滚补偿），直接返回 `TOutput` 业务值；
-  - 抛出异常：`ROLLBACK TO SAVEPOINT`，丢弃子栈帧事实，按 LIFO 逆序执行子栈帧 `onRollback` 补偿，并将异常原样重抛给父帧。
+  - 成功返回：`RELEASE SAVEPOINT`，将 `O(1)` 写时复制（Undo-Log）保存点栈帧归并入父栈帧，将子栈帧登记的 `onRollback` 补偿上移至父栈帧（以便外层事务后续失败时仍能回滚补偿），直接返回 `TOutput` 业务值；
+  - 抛出异常：`ROLLBACK TO SAVEPOINT`，按 Undo-Log 精确撤销子栈帧的账本条目、实体版本号与 `derive` 增量触发信号（杜绝已回滚保存点误触发 `derive` 规则），在独立 `try/catch` 隔离舱内按 LIFO 逆序执行全部 `onRollback` 补偿（若补偿同步抛错或异步 reject，统一上报 `observer.onRollbackError` 并挂载非枚举属性 `suppressedRollbackErrors`，**始终原样重抛原始业务错误，绝不吞掉业务错误码或产生 `UnhandledPromiseRejection`**）。
 - **跳过的步骤（仅由最外层根 Action 统一负责）**：跳过幂等查重与落盘、跳过四阶段 `AtomicRule`（待根事务末尾对合并后的净账本统一跑一次）、跳过 `seq` 递增与 `EffectRule`。
 
 ---
@@ -101,6 +101,7 @@ export type ErrorCode =
   | "IDEMPOTENCY_PAYLOAD_MISMATCH"
   | "SYNC_TX_ASYNC_FORBIDDEN"
   | "UNDECLARED_DERIVE_EMIT"
+  | "CASCADE_DEPTH_EXCEEDED"
   | "EXACT_LEDGER_OVERFLOW"
   | "EFFECT_EXECUTION_FAILED";
 
@@ -113,6 +114,7 @@ export class OneWriteError extends Error {
   readonly remoteVersion?: number;
   readonly remoteValue?: unknown;
   readonly committed?: boolean;
+  readonly suppressedRollbackErrors?: readonly unknown[];
   static readonly Code: Readonly<{ [K in ErrorCode]: K }>;
   constructor(
     code: ErrorCode,
@@ -123,6 +125,7 @@ export class OneWriteError extends Error {
   static validationError(message: string): OneWriteError;
   static forbidden(message: string): OneWriteError;
   static notFound(resource: string, key: string): OneWriteError;
+  static cascadeDepthExceeded(maxDepth: number): OneWriteError;
   static revisionConflict(
     resource: string,
     key: string,
@@ -218,6 +221,7 @@ export interface ExactFactView {
 
 export interface CommittedChangeBatch {
   readonly epoch: string;
+  readonly scopeId: string;
   readonly fromSeq: number;
   readonly toSeq: number;
   affectedKeysOf<TKey>(res: ResourceDescriptor<string, TKey, any>): readonly TKey[];
@@ -237,9 +241,15 @@ export type ResourceChangeWire =
 
 export interface ChangeStreamPacket {
   readonly epoch: string;
+  readonly scopeId: string;
   readonly fromSeq: number;
   readonly toSeq: number;
   readonly changes: readonly ResourceChangeWire[];
+}
+
+export interface StreamSubscribeOptions {
+  /** 指定后仅投递或补拉匹配该租户/工作区 scopeId 的变更包 */
+  readonly scopeId?: string;
 }
 
 export interface ReadEnvelope<TData> {
@@ -432,6 +442,8 @@ export interface OneWriteObserver<TRawTx, TActor extends BaseActor> {
   readonly onActionComplete?: (trace: ExecutionTrace) => void;
   readonly onSlowAtomicPhase?: (event: { readonly actionName: string; readonly durationMs: number; readonly thresholdMs: number; readonly actor: TActor }) => void;
   readonly onEffectError?: (event: { readonly ruleId: string; readonly mode: "immediate" | "coalesced"; readonly error: unknown; readonly attempts: number }) => void;
+  readonly onSubscriberError?: (event: { readonly error: unknown; readonly packet: ChangeStreamPacket }) => void;
+  readonly onRollbackError?: (event: { readonly actionName: string; readonly scope: "root" | "checkpoint"; readonly error: unknown }) => void;
 }
 
 /** 直接以 driver 的三个泛型参数为唯一推断源，其余槽位使用 NoInfer 防止逆向退化为 any */
@@ -447,6 +459,8 @@ export interface OneWriteConfig<
   readonly atomicRules?: readonly AtomicRuleSpec<NoInfer<TMutators>, NoInfer<TRawTx>, NoInfer<TActor>>[];
   readonly effectRules?: readonly EffectRuleSpec<NoInfer<TActor>>[];
   readonly observer?: OneWriteObserver<NoInfer<TRawTx>, NoInfer<TActor>>;
+  readonly limits?: Partial<CoreLimitsConfig>;
+  readonly env?: RuntimeEnvironment;
   readonly actions: TActions;
 }
 
@@ -469,8 +483,15 @@ export interface OneWriteInstance<
   setSystemState(state: SystemState): void;
   /** 仅接收同步读取函数（编译期拒绝 async 函数），在同一事件循环回合内原子完成 { epoch, seq } 采样与 SQLite 快照读取 */
   readEnvelope<T>(readFn: () => T extends PromiseLike<any> ? never : T): ReadEnvelope<T>;
-  subscribe(listener: (packet: ChangeStreamPacket) => void): () => void;
-  getChangesSince(clientEpoch: string, afterSeq: number):
+  subscribe(
+    listener: (packet: ChangeStreamPacket) => void | Promise<void>,
+    options?: StreamSubscribeOptions
+  ): () => void;
+  getChangesSince(
+    clientEpoch: string,
+    afterSeq: number,
+    options?: StreamSubscribeOptions
+  ):
     | { readonly status: "ok"; readonly packets: readonly ChangeStreamPacket[] }
     | { readonly status: "resync_required"; readonly currentEpoch: string; readonly currentSeq: number };
   drain(options?: { readonly timeoutMs?: number }): Promise<void>;

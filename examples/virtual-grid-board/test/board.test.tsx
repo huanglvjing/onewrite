@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { createReconcilerStore, type ReconcilerEnvironment } from "@onewrite/reconciler";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState, type ReactElement } from "react";

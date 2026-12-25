@@ -17,6 +17,8 @@
 ## 常用开发与验证命令
 
 ```bash
-pnpm check:dev      # 日常迭代检查：TS 严格类型检查 (含 types.test-d.ts) + 分层防环 Lint + 单测与属性测试
+pnpm check:dev      # 日常迭代检查：构建 + TS 严格类型检查 (含 types.test-d.ts) + 分层防环 Lint + 全量测试
 pnpm check:release  # 封版准入检查：全套构建 + knip 死代码清零 + 严格环境/常量隔离 Lint + 覆盖率 + publint/attw + 包体积校验
+pnpm bench          # 运行写侧工作单元与账本性能基准
+pnpm --filter @onewrite-examples/virtual-grid-board dev  # 启动 Stage 0 虚拟表格浏览器交互验证台
 ```

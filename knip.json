@@ -11,8 +11,8 @@
       "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]
     },
     "examples/*": {
-      "entry": ["src/index.ts!", "src/index.tsx!", "test/**/*.test.{ts,tsx}"],
-      "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]
+      "entry": ["src/index.ts!", "src/index.tsx!", "src/main.tsx!", "vite.config.ts", "test/**/*.test.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}", "vite.config.ts"]
     }
   },
   "ignoreDependencies": ["@size-limit/preset-small-lib"]

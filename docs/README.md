@@ -31,10 +31,10 @@ flowchart TB
       Atomic["四阶段 AtomicRule (确定性字典序拓扑): ① derive(受限白名单) -> ② version -> ③ audit -> ④ outbox + 幂等落盘 -> onBeforeCommit"]
     end
 
-    Batch["第二层压缩失效批次 CommittedChangeBatch (剥离 detail · >64 条折叠 WILDCARD)"]
-    Ring["512 槽位 RingBuffer {epoch, seq} (COMMIT 成功后同步写入)"]
+    Batch["第二层压缩失效批次 CommittedChangeBatch (携带 scopeId · 剥离 detail · >64 条折叠 WILDCARD)"]
+    Ring["512 槽位 RingBuffer {epoch, seq, scopeId} (COMMIT 成功后同步写入)"]
     EffImm["EffectRule (immediate): await 删净缓存后返回 Receipt · onFailure: warn|throw"]
-    EffCoal["EffectRule (coalesced): 首包 0ms + 16ms 冷却合流推送"]
+    EffCoal["EffectRule (coalesced) & subscribe({scopeId}): 按租户隔离 16ms 冷却合流 · 独立故障舱隔离"]
   end
 
   subgraph Storage["3. 本地同步存储驱动与物理对账测试层 (v1 核心交付)"]
