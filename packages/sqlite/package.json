@@ -3,10 +3,32 @@
   "version": "0.1.0",
   "description": "Zero-dependency synchronous SQLite Unit-of-Work driver and persistent idempotency store compatible with node:sqlite, better-sqlite3, and bun:sqlite.",
   "license": "MIT",
+  "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
+  "homepage": "https://github.com/huanglvjing/onewrite/tree/main/packages/sqlite#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huanglvjing/onewrite.git",
+    "directory": "packages/sqlite"
+  },
+  "bugs": {
+    "url": "https://github.com/huanglvjing/onewrite/issues"
+  },
+  "keywords": [
+    "onewrite",
+    "typescript",
+    "sqlite",
+    "node-sqlite",
+    "better-sqlite3",
+    "bun-sqlite",
+    "unit-of-work",
+    "idempotency",
+    "savepoint"
+  ],
   "type": "module",
   "sideEffects": false,
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "engines": {
     "node": ">=22.13.0"

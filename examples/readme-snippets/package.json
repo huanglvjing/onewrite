@@ -1,0 +1,26 @@
+{
+  "name": "@onewrite-examples/readme-snippets",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@onewrite/core": "workspace:*",
+    "@onewrite/react": "workspace:*",
+    "@onewrite/reconciler": "workspace:*",
+    "@onewrite/sqlite": "workspace:*",
+    "@onewrite/testing": "workspace:*",
+    "@testing-library/react": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "zod": "catalog:"
+  }
+}

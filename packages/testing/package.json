@@ -3,10 +3,30 @@
   "version": "0.1.0",
   "description": "Deterministic FakeClock, SQLite TEMP TRIGGER physical ledger auditor, Action catalog verifier, and ESLint architectural boundary rule for OneWrite.",
   "license": "MIT",
+  "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
+  "homepage": "https://github.com/huanglvjing/onewrite/tree/main/packages/testing#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huanglvjing/onewrite.git",
+    "directory": "packages/testing"
+  },
+  "bugs": {
+    "url": "https://github.com/huanglvjing/onewrite/issues"
+  },
+  "keywords": [
+    "onewrite",
+    "typescript",
+    "testing",
+    "sqlite-triggers",
+    "fake-timers",
+    "eslint-rule",
+    "audit"
+  ],
   "type": "module",
   "sideEffects": false,
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "engines": {
     "node": ">=22.13.0"

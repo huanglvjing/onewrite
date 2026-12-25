@@ -13,6 +13,7 @@ export default defineConfig({
           include: [
             "packages/{reconciler,core,sqlite,testing}/test/**/*.test.ts",
             "examples/desktop-doc-workspace/test/**/*.test.ts",
+            "examples/readme-snippets/test/**/*.test.ts",
           ],
           typecheck: {
             enabled: true,
@@ -29,6 +30,7 @@ export default defineConfig({
           include: [
             "packages/react/test/**/*.test.{ts,tsx}",
             "examples/virtual-grid-board/test/**/*.test.{ts,tsx}",
+            "examples/readme-snippets/test/**/*.test.tsx",
           ],
         },
       },

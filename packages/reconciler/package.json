@@ -3,10 +3,32 @@
   "version": "0.1.0",
   "description": "Zero-dependency entity-coordinated field draft reconciler and monotonic read watermark tracker.",
   "license": "MIT",
+  "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
+  "homepage": "https://github.com/huanglvjing/onewrite/tree/main/packages/reconciler#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huanglvjing/onewrite.git",
+    "directory": "packages/reconciler"
+  },
+  "bugs": {
+    "url": "https://github.com/huanglvjing/onewrite/issues"
+  },
+  "keywords": [
+    "onewrite",
+    "typescript",
+    "autosave",
+    "optimistic-ui",
+    "draft",
+    "conflict-resolution",
+    "ime",
+    "state-machine",
+    "data-grid"
+  ],
   "type": "module",
   "sideEffects": false,
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "engines": {
     "node": ">=22.13.0"

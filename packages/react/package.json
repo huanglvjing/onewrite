@@ -3,10 +3,32 @@
   "version": "0.1.0",
   "description": "React 18/19 bindings for @onewrite/reconciler with cross-browser IME protection and monotonic query watermarks.",
   "license": "MIT",
+  "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
+  "homepage": "https://github.com/huanglvjing/onewrite/tree/main/packages/react#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huanglvjing/onewrite.git",
+    "directory": "packages/react"
+  },
+  "bugs": {
+    "url": "https://github.com/huanglvjing/onewrite/issues"
+  },
+  "keywords": [
+    "onewrite",
+    "typescript",
+    "react",
+    "hooks",
+    "autosave",
+    "ime",
+    "useSyncExternalStore",
+    "tanstack-query",
+    "optimistic-ui"
+  ],
   "type": "module",
   "sideEffects": false,
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "engines": {
     "node": ">=22.13.0"

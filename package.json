@@ -2,6 +2,17 @@
   "name": "onewrite-monorepo",
   "version": "0.0.0",
   "private": true,
+  "description": "A zero-dependency write shell for SQLite apps and a conflict-aware autosave reconciler for React.",
+  "license": "MIT",
+  "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
+  "homepage": "https://github.com/huanglvjing/onewrite#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huanglvjing/onewrite.git"
+  },
+  "bugs": {
+    "url": "https://github.com/huanglvjing/onewrite/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@11.22.0",
   "engines": {
@@ -19,6 +30,7 @@
     "pubcheck": "pnpm -r --filter './packages/*' exec publint && pnpm -r --filter './packages/*' exec attw --pack . --profile esm-only",
     "size": "size-limit",
     "changeset": "changeset",
+    "docs:llms": "node scripts/build-llms-full.mjs",
     "check:dev": "pnpm run build && pnpm run typecheck && pnpm run lint:dev && pnpm run test",
     "check:release": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run test:coverage && pnpm run pubcheck && pnpm run size"
   },
