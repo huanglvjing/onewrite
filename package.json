@@ -31,7 +31,7 @@
     "size": "size-limit",
     "changeset": "changeset",
     "ci:version": "changeset version && pnpm run docs:llms",
-    "ci:publish": "pnpm run check:release && changeset publish",
+    "ci:publish": "pnpm run check:release && node scripts/ci-publish.mjs",
     "release:local": "pnpm run check:release && npm_config_registry=https://registry.npmjs.org/ pnpm exec changeset publish && git push --follow-tags",
     "docs:llms": "node scripts/build-llms-full.mjs",
     "docs:verify": "node scripts/verify-docs.mjs",
