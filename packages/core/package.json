@@ -1,6 +1,6 @@
 {
   "name": "@onewrite/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency controlled write execution shell with dual-layer fact journal and three-stage rules.",
   "license": "MIT",
   "author": "huanglvjing <huanglvjing@users.noreply.github.com>",

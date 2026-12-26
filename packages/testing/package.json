@@ -1,6 +1,6 @@
 {
   "name": "@onewrite/testing",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Deterministic FakeClock, SQLite TEMP TRIGGER physical ledger auditor, Action catalog verifier, and ESLint architectural boundary rule for OneWrite.",
   "license": "MIT",
   "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
