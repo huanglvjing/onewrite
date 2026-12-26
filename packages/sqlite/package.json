@@ -1,6 +1,6 @@
 {
   "name": "@onewrite/sqlite",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency synchronous SQLite Unit-of-Work driver and persistent idempotency store compatible with node:sqlite, better-sqlite3, and bun:sqlite.",
   "license": "MIT",
   "author": "huanglvjing <huanglvjing@users.noreply.github.com>",

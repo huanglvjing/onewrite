@@ -1,6 +1,6 @@
 {
   "name": "@onewrite/react",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "React 18/19 bindings for @onewrite/reconciler with cross-browser IME protection and monotonic query watermarks.",
   "license": "MIT",
   "author": "huanglvjing <huanglvjing@users.noreply.github.com>",
