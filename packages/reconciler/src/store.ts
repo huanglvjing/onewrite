@@ -3,13 +3,16 @@ import { EntityCoordinator } from "./entity-coordinator.ts";
 import { defaultReconcilerEnv } from "./env.ts";
 import { FieldStateMachine } from "./field-machine.ts";
 import type {
+  ActiveFieldSnapshot,
   FieldMachineState,
   FieldRegistrationOptions,
   PendingFieldEntry,
   ReconcilerConfig,
   ReconcilerEnvironment,
+  ReconcilerObserver,
   ReconcilerSummary,
   ResolvedReconcilerConfig,
+  SaveEntityPatchFn,
 } from "./types.ts";
 
 const KEY_SEPARATOR = "\u0000";
@@ -33,6 +36,9 @@ function summariesEqual(a: ReconcilerSummary, b: ReconcilerSummary): boolean {
 export interface ReconcilerStoreOptions {
   readonly config?: ReconcilerConfig;
   readonly env?: ReconcilerEnvironment;
+  readonly observer?: ReconcilerObserver;
+  /** 可选：全局整行多列合并 Patch 处理器；配置后同一实体同行多列并发修改将自动合并为单次原子保存请求 */
+  readonly onSaveEntityPatch?: SaveEntityPatchFn;
 }
 
 export function buildFieldCompositeKey(
@@ -45,6 +51,8 @@ export function buildFieldCompositeKey(
 export class ReconcilerStore {
   readonly #config: ResolvedReconcilerConfig;
   readonly #env: ReconcilerEnvironment;
+  readonly #observer: ReconcilerObserver | undefined;
+  readonly #onSaveEntityPatch: SaveEntityPatchFn | undefined;
 
   /** 分离订阅表与状态机池：5,000 干净单元格挂载时仅写 #listenersMap，#machinesMap.size === 0 */
   readonly #listenersMap: Map<string, Set<() => void>> = new Map();
@@ -57,6 +65,8 @@ export class ReconcilerStore {
   constructor(options?: ReconcilerStoreOptions) {
     this.#config = resolveReconcilerConfig(options?.config);
     this.#env = options?.env ?? defaultReconcilerEnv;
+    this.#observer = options?.observer;
+    this.#onSaveEntityPatch = options?.onSaveEntityPatch;
   }
 
   get activeMachineCount(): number {
@@ -128,6 +138,23 @@ export class ReconcilerStore {
     }
     found.machine.updateOptions(options, this.#config);
     if (found.machine.blur().shouldFlush) {
+      void this.#getOrCreateCoordinator(options.entityKey).enqueueSave(found.fieldName);
+    } else {
+      this.#tryCollectGarbage(found.machine);
+    }
+  }
+
+  /**
+   * 绑定视图卸载或无 key 动态切换 entityKey 时调用：
+   * 自动解除聚焦态、延迟规范化标记与悬空输入法冻结态，按需触发 flushOnBlur 并允许享元状态机立即被 GC 回收。
+   */
+  detachFieldView<TValue>(options: FieldRegistrationOptions<TValue>): void {
+    const found = this.#findMachine(options);
+    if (!found) {
+      return;
+    }
+    found.machine.updateOptions(options, this.#config);
+    if (found.machine.detachView().shouldFlush) {
       void this.#getOrCreateCoordinator(options.entityKey).enqueueSave(found.fieldName);
     } else {
       this.#tryCollectGarbage(found.machine);
@@ -230,6 +257,23 @@ export class ReconcilerStore {
     return result;
   }
 
+  /** 返回当前内存中所有活跃字段状态机的只读诊断快照（供 DevTools 或集成诊断检视） */
+  inspectActiveFields(prefix: string = ""): readonly ActiveFieldSnapshot[] {
+    const snapshots: ActiveFieldSnapshot[] = [];
+    for (const machine of this.#machinesMap.values()) {
+      if (prefix.length > 0 && !machine.entityKey.startsWith(prefix)) {
+        continue;
+      }
+      snapshots.push({
+        compositeKey: machine.compositeKey,
+        entityKey: machine.entityKey,
+        fieldName: machine.fieldName,
+        state: machine.getState(),
+      });
+    }
+    return snapshots;
+  }
+
   clearScope(prefix: string): void {
     const affectedKeys: string[] = [];
     for (const [compositeKey, machine] of this.#machinesMap) {
@@ -272,6 +316,7 @@ export class ReconcilerStore {
     }
 
     const coordinator = this.#getOrCreateCoordinator(options.entityKey);
+    const entityKey = options.entityKey;
     const machine = new FieldStateMachine<TValue>(
       compositeKey,
       fieldName,
@@ -286,6 +331,12 @@ export class ReconcilerStore {
         onRequestSave: (targetFieldName) => {
           void coordinator.enqueueSave(targetFieldName);
         },
+        onConflict: (conflict) => {
+          this.#observer?.onConflict?.({ entityKey, fieldName, conflict });
+        },
+        onSaveError: (error, attempts, willRetry) => {
+          this.#observer?.onSaveError?.({ entityKey, fieldName, error, attempts, willRetry });
+        },
       }
     );
 
@@ -297,9 +348,13 @@ export class ReconcilerStore {
   #getOrCreateCoordinator(entityKey: string): EntityCoordinator {
     let coordinator = this.#coordinatorsMap.get(entityKey);
     if (!coordinator) {
-      coordinator = new EntityCoordinator(entityKey, (machine) => {
-        this.#tryCollectGarbage(machine);
-      });
+      coordinator = new EntityCoordinator(
+        entityKey,
+        (machine) => {
+          this.#tryCollectGarbage(machine);
+        },
+        this.#onSaveEntityPatch
+      );
       this.#coordinatorsMap.set(entityKey, coordinator);
     }
     return coordinator;

@@ -5,6 +5,7 @@ import {
   type FieldConflict,
   type FieldErrorInfo,
   type FieldRegistrationOptions,
+  type SaveEntityPatchFn,
   type SaveFieldFn,
 } from "@onewrite/reconciler";
 import {
@@ -25,6 +26,7 @@ export interface UseSyncedFieldOptions<TValue> {
   readonly serverValue: TValue;
   readonly serverVersion: number;
   readonly onSave: SaveFieldFn<TValue>;
+  readonly onSaveEntityPatch?: SaveEntityPatchFn;
   readonly isEqual?: (a: TValue, b: TValue) => boolean;
   readonly validate?: (value: TValue) => string | null;
   readonly debounceMs?: number;
@@ -79,10 +81,32 @@ export function useSyncedField<TValue>(
   );
 
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const hasActiveMachine = snapshot !== null;
+
+  const committedOptionsRef = useRef<FieldRegistrationOptions<TValue>>(options);
 
   useEffect(() => {
+    committedOptionsRef.current = options;
+  });
+
+  useEffect(() => {
+    if (!hasActiveMachine) {
+      return;
+    }
     store.syncServerSnapshot(optionsRef.current);
-  }, [store, compositeKey, options.serverValue, options.serverVersion]);
+  }, [store, compositeKey, hasActiveMachine, options.serverValue, options.serverVersion]);
+
+  useEffect(() => {
+    return () => {
+      const currentSnap = store.getFieldSnapshot(compositeKey);
+      if (
+        currentSnap !== null &&
+        (currentSnap.isFocused || currentSnap.deferredCanonical || currentSnap.isComposing)
+      ) {
+        store.detachFieldView(committedOptionsRef.current);
+      }
+    };
+  }, [store, compositeKey]);
 
   const setValue = useCallback(
     (nextValue: TValue): void => {

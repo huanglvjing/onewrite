@@ -602,4 +602,63 @@ describe("@onewrite/react bindings under StrictMode", () => {
     });
     expect(saved.at(-1)?.val).toBe("manual_flush");
   });
+
+  it("flushes with previous task closure, unfreezes IME, and GCs old machine when switching entityKey without a React key prop", async () => {
+    const clock = new TestDomClock();
+    const store = createReconcilerStore({ env: clock });
+    const savesByTask: Array<{ taskId: string; value: string }> = [];
+
+    function KeylessDetailDrawer({
+      taskId,
+      serverNote,
+    }: {
+      readonly taskId: string;
+      readonly serverNote: string;
+    }): ReactElement {
+      const note = useSyncedField<string>({
+        entityKey: `task:${taskId}`,
+        fieldName: "note",
+        serverValue: serverNote,
+        serverVersion: 1,
+        debounceMs: 800,
+        flushOnBlur: true,
+        onSave: async ({ value, expectedVersion }) => {
+          savesByTask.push({ taskId, value });
+          return { newVersion: expectedVersion + 1, savedValue: value.trim() };
+        },
+      });
+      return <input aria-label="drawer-note" {...note.inputProps} />;
+    }
+
+    const view = render(
+      <OneWriteProvider store={store}>
+        <KeylessDetailDrawer taskId="1" serverNote="init-1" />
+      </OneWriteProvider>
+    );
+
+    const input = screen.getByLabelText("drawer-note") as HTMLInputElement;
+
+    // 1. Focus task:1, start IME composition & type draft with trailing space, then switch directly to task:2 WITHOUT blurring!
+    act(() => {
+      fireEvent.focus(input);
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: "draft for task 1  " } });
+    });
+    expect(store.activeMachineCount).toBe(1);
+
+    await act(async () => {
+      view.rerender(
+        <OneWriteProvider store={store}>
+          <KeylessDetailDrawer taskId="2" serverNote="init-2" />
+        </OneWriteProvider>
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // task:1 must have flushed using taskId="1" closure (NOT taskId="2"!) and immediately GC'd to 0 active machines!
+    expect(savesByTask).toEqual([{ taskId: "1", value: "draft for task 1  " }]);
+    expect(input.value).toBe("init-2");
+    expect(store.activeMachineCount).toBe(0);
+  });
 });

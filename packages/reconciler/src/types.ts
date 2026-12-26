@@ -29,13 +29,14 @@ export interface ResolvedReconcilerConfig {
   readonly isRetryableError: (error: unknown) => boolean;
 }
 
-/** 与后端零耦合的结构化错误探测形状（基于属性结构识别，同时支持业务 code 与 HTTP status/statusCode） */
+/** 与后端零耦合的结构化错误探测形状（基于属性结构识别，同时支持业务 code、HTTP status/statusCode 及整行 Patch 字段级远端快照） */
 export interface ReconcilerCodedError {
   readonly code?: string;
   readonly status?: number;
   readonly statusCode?: number;
   readonly remoteVersion?: number;
   readonly remoteValue?: unknown;
+  readonly remoteValues?: Readonly<Record<string, unknown>>;
 }
 
 export interface SaveFieldParams<TValue> {
@@ -51,12 +52,30 @@ export interface SaveFieldResult<TValue> {
 
 export type SaveFieldFn<TValue> = (params: SaveFieldParams<TValue>) => Promise<SaveFieldResult<TValue>>;
 
+export interface SaveEntityPatchParams {
+  readonly entityKey: string;
+  readonly patches: Readonly<Record<string, unknown>>;
+  readonly expectedVersion: number;
+  readonly clientMutationId: string;
+}
+
+export interface SaveEntityPatchResult {
+  readonly newVersion: number;
+  readonly savedValues?: Readonly<Record<string, unknown>>;
+}
+
+export type SaveEntityPatchFn = (
+  params: SaveEntityPatchParams
+) => Promise<SaveEntityPatchResult>;
+
 export interface FieldRegistrationOptions<TValue> {
   readonly entityKey: string;
   readonly fieldName?: string;
   readonly serverValue: TValue;
   readonly serverVersion: number;
   readonly onSave: SaveFieldFn<TValue>;
+  /** 可选：配置后同一实体同行多列并发变脏将自动在微任务窗口聚合成单次整行原子 Patch 请求 */
+  readonly onSaveEntityPatch?: SaveEntityPatchFn;
   readonly isEqual?: (a: TValue, b: TValue) => boolean;
   readonly validate?: (value: TValue) => string | null;
   readonly debounceMs?: number;
@@ -122,6 +141,28 @@ export interface PendingFieldEntry {
   readonly isSaving: boolean;
   readonly hasError: boolean;
   readonly hasConflict: boolean;
+}
+
+export interface ActiveFieldSnapshot {
+  readonly compositeKey: string;
+  readonly entityKey: string;
+  readonly fieldName: string;
+  readonly state: FieldMachineState<unknown>;
+}
+
+export interface ReconcilerObserver {
+  readonly onConflict?: (event: {
+    readonly entityKey: string;
+    readonly fieldName: string;
+    readonly conflict: FieldConflict<unknown>;
+  }) => void;
+  readonly onSaveError?: (event: {
+    readonly entityKey: string;
+    readonly fieldName: string;
+    readonly error: unknown;
+    readonly attempts: number;
+    readonly willRetry: boolean;
+  }) => void;
 }
 
 export type ResourceChangeWire =

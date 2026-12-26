@@ -133,8 +133,8 @@ void outcome;
 
 | Export | Kind | Description |
 | :--- | :--- | :--- |
-| `createReconcilerStore(options?)` | Function | Create a `ReconcilerStore` instance with optional `config` and `env`. |
-| `ReconcilerStore` | Class | Flyweight store (`subscribeField`, `getFieldSnapshot`, `syncServerSnapshot`, `editField`, `compositionStartField`, `compositionEndField`, `focusField`, `blurField`, `flushField`, `acceptRemoteField`, `forceOverwriteField`, `resolveConflictField`, `subscribeSummary`, `getSummary`, `listPendingEntries`, `clearScope`, `activeMachineCount`). |
+| `createReconcilerStore(options?)` | Function | Create a `ReconcilerStore` instance with optional `config`, `env`, `observer` (`ReconcilerObserver`), and row-level batch patch handler `onSaveEntityPatch`. |
+| `ReconcilerStore` | Class | Flyweight store (`subscribeField`, `getFieldSnapshot`, `syncServerSnapshot`, `editField`, `compositionStartField`, `compositionEndField`, `focusField`, `blurField`, `detachFieldView`, `flushField`, `acceptRemoteField`, `forceOverwriteField`, `resolveConflictField`, `subscribeSummary`, `getSummary`, `listPendingEntries`, `inspectActiveFields`, `clearScope`, `activeMachineCount`). |
 | `buildFieldCompositeKey(entityKey, fieldName?)` | Function | Build the composite field key (`${entityKey}\u0000${fieldName}`, defaulting `fieldName` to `"value"`). |
 | `FieldStateMachine` | Class | Underlying single-field E1–E12 state machine class. |
 | `createWatermarkTracker(options?)` | Function | Create a `WatermarkTracker` instance for monotonic `{ epoch, seq }` read watermarks. |

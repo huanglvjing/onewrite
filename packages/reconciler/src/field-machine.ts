@@ -1,11 +1,13 @@
 import type {
   ConflictStrategy,
+  FieldConflict,
   FieldMachineState,
   FieldRegistrationOptions,
   InflightSave,
   ReconcilerCodedError,
   ReconcilerEnvironment,
   ResolvedReconcilerConfig,
+  SaveEntityPatchFn,
   SaveFieldFn,
   SaveFieldResult,
 } from "./types.ts";
@@ -15,6 +17,8 @@ export type FailureSettlementAction = "immediate-rebase" | "retrying" | "settled
 export interface MachineCallbacks {
   readonly onStateChanged: () => void;
   readonly onRequestSave: (fieldName: string) => void;
+  readonly onConflict?: (conflict: FieldConflict<unknown>) => void;
+  readonly onSaveError?: (error: unknown, attempts: number, willRetry: boolean) => void;
 }
 
 function isStructuredConflict(
@@ -41,6 +45,7 @@ export class FieldStateMachine<TValue = unknown> {
   #config!: ResolvedReconcilerConfig;
 
   #onSaveFn!: SaveFieldFn<TValue>;
+  #onSaveEntityPatchFn: SaveEntityPatchFn | undefined;
   #isEqualFn!: (a: TValue, b: TValue) => boolean;
   #validateFn: ((value: TValue) => string | null) | undefined;
   #debounceMs!: number;
@@ -98,9 +103,14 @@ export class FieldStateMachine<TValue = unknown> {
     return this.#onSaveFn;
   }
 
+  getOnSaveEntityPatch(): SaveEntityPatchFn | undefined {
+    return this.#onSaveEntityPatchFn;
+  }
+
   updateOptions(options: FieldRegistrationOptions<TValue>, config: ResolvedReconcilerConfig): void {
     this.#config = config;
     this.#onSaveFn = options.onSave;
+    this.#onSaveEntityPatchFn = options.onSaveEntityPatch;
     this.#isEqualFn = options.isEqual ?? Object.is;
     this.#validateFn = options.validate;
     this.#debounceMs = options.debounceMs ?? config.defaultDebounceMs;
@@ -188,18 +198,20 @@ export class FieldStateMachine<TValue = unknown> {
       if (this.#isEqualFn(remoteValue, s.baseValue)) {
         this.#commitState({ ...s, baseVersion: remoteVersion });
       } else {
+        const conflict: FieldConflict<TValue> = {
+          baseValue: s.baseValue,
+          localValue: s.localValue,
+          remoteValue,
+          remoteVersion,
+        };
         this.#cancelAllTimers();
         this.#retryAttempts = 0;
         this.#commitState({
           ...s,
           isRetrying: false,
-          conflict: {
-            baseValue: s.baseValue,
-            localValue: s.localValue,
-            remoteValue,
-            remoteVersion,
-          },
+          conflict,
         });
+        this.#reportConflict(conflict);
       }
     }
   }
@@ -383,6 +395,7 @@ export class FieldStateMachine<TValue = unknown> {
           isRetrying: false,
           error: { cause: err, attempts: nextRebaseCount },
         });
+        this.#reportSaveError(err, nextRebaseCount, false);
         return "settled";
       }
 
@@ -391,6 +404,12 @@ export class FieldStateMachine<TValue = unknown> {
         return "settled";
       }
 
+      const conflict: FieldConflict<TValue> = {
+        baseValue: prevInflight.sentBaseValue,
+        localValue: s.localValue,
+        remoteValue: rVal,
+        remoteVersion: rVer,
+      };
       this.#retryAttempts = 0;
       this.#commitState({
         ...s,
@@ -398,13 +417,9 @@ export class FieldStateMachine<TValue = unknown> {
         pendingRemote: null,
         isRetrying: false,
         error: null,
-        conflict: {
-          baseValue: prevInflight.sentBaseValue,
-          localValue: s.localValue,
-          remoteValue: rVal,
-          remoteVersion: rVer,
-        },
+        conflict,
       });
+      this.#reportConflict(conflict);
       return "settled";
     }
 
@@ -422,6 +437,7 @@ export class FieldStateMachine<TValue = unknown> {
         isRetrying: true,
         error: null,
       });
+      this.#reportSaveError(err, this.#retryAttempts, true);
 
       this.#clearTimer("retry");
       this.#retryTimer = this.#env.setTimeout(() => {
@@ -444,6 +460,7 @@ export class FieldStateMachine<TValue = unknown> {
       isRetrying: false,
       error: { cause: err, attempts: totalAttempts },
     });
+    this.#reportSaveError(err, totalAttempts, false);
     if (pending !== null && pending.version > s.baseVersion) {
       this.receiveServerSnapshot(pending.value, pending.version);
     }
@@ -495,6 +512,29 @@ export class FieldStateMachine<TValue = unknown> {
       isDirty: nextIsDirty,
     });
     return { shouldFlush: this.#flushOnBlur && this.canFlushNow() };
+  }
+
+  /**
+   * 视图卸载或无 key 动态切换 entityKey 时的生命周期清理：
+   * 若组件在输入法组合态中途被卸载，先解除冻结的 isComposing 并重新评估防抖/失焦落盘，确保离屏脏草稿与享元 GC 绝不死锁。
+   */
+  detachView(): { readonly shouldFlush: boolean } {
+    const wasComposing = this.#state.isComposing;
+    if (wasComposing) {
+      this.#state = Object.freeze({ ...this.#state, isComposing: false });
+    }
+    const blurOut = this.blur();
+    if (blurOut.shouldFlush) {
+      return blurOut;
+    }
+    if (wasComposing) {
+      if (this.canFlushNow()) {
+        this.#scheduleDebounce();
+      } else {
+        this.#callbacks.onStateChanged();
+      }
+    }
+    return { shouldFlush: false };
   }
 
   canFlushNow(): boolean {
@@ -590,5 +630,21 @@ export class FieldStateMachine<TValue = unknown> {
   #commitState(next: FieldMachineState<TValue>): void {
     this.#state = Object.freeze(next);
     this.#callbacks.onStateChanged();
+  }
+
+  #reportConflict(conflict: FieldConflict<TValue>): void {
+    try {
+      this.#callbacks.onConflict?.(conflict as FieldConflict<unknown>);
+    } catch {
+      // 故障舱隔离：外部遥测回调抛错绝不破坏状态机收敛
+    }
+  }
+
+  #reportSaveError(error: unknown, attempts: number, willRetry: boolean): void {
+    try {
+      this.#callbacks.onSaveError?.(error, attempts, willRetry);
+    } catch {
+      // 故障舱隔离
+    }
   }
 }

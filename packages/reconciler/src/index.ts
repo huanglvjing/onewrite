@@ -19,6 +19,7 @@ export {
   type ReconcilerStoreOptions,
 } from "./store.ts";
 export type {
+  ActiveFieldSnapshot,
   CachedWatermarkEntry,
   ChangeStreamPacket,
   ConflictStrategy,
@@ -34,9 +35,13 @@ export type {
   ReconcilerCodedError,
   ReconcilerConfig,
   ReconcilerEnvironment,
+  ReconcilerObserver,
   ReconcilerSummary,
   ResolvedReconcilerConfig,
   ResourceChangeWire,
+  SaveEntityPatchFn,
+  SaveEntityPatchParams,
+  SaveEntityPatchResult,
   SaveFieldFn,
   SaveFieldParams,
   SaveFieldResult,

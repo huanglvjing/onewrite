@@ -281,6 +281,9 @@ describe("@onewrite/sqlite driver & persistent idempotency store (#09, #14, #15,
       expect(() =>
         createSqliteIdempotencyStore(fileDb, { expiredCleanupBatchSize: -1 })
       ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
+      expect(() =>
+        createSqliteIdempotencyStore(fileDb, { expiredCleanupInterval: 0 })
+      ).toThrowError(expect.objectContaining({ code: "INVALID_CONFIG" }));
 
       const nonWalStub: SyncSqlDatabase = {
         exec: () => {},
@@ -379,6 +382,75 @@ describe("@onewrite/sqlite driver & persistent idempotency store (#09, #14, #15,
     const rawDb = new DatabaseSync(":memory:");
     try {
       await executeFullDriverAndIdempotencySuite(wrapAsBunSqliteSimulator(rawDb));
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it("precompiles and reuses all 5 idempotency SQL statements without re-preparing on hot writes and honors expiredCleanupInterval", () => {
+    const rawDb = new DatabaseSync(":memory:");
+    let prepareCount = 0;
+    const spiedDb: SyncSqlDatabase = {
+      exec: (sql) => rawDb.exec(sql),
+      prepare: (sql) => {
+        prepareCount += 1;
+        return rawDb.prepare(sql);
+      },
+    };
+
+    try {
+      const store = createSqliteIdempotencyStore(spiedDb, {
+        expiredCleanupBatchSize: 10,
+        expiredCleanupInterval: 3,
+      });
+      // Exactly 5 statements compiled eagerly at initialization
+      expect(prepareCount).toBe(5);
+
+      const now = 50_000;
+      // Insert 2 already-expired records on writes #1 and #2 (interval=3 -> batch cleanup does NOT run yet!)
+      for (let i = 1; i <= 2; i++) {
+        store.find(`k_${String(i)}`, now);
+        store.findInTx(spiedDb, `k_${String(i)}`, now);
+        store.saveInTx(
+          spiedDb,
+          {
+            compositeKey: `k_${String(i)}`,
+            payloadHash: "h",
+            receiptEncoded: "{}",
+            batchEncoded: "{}",
+            effectsDone: false,
+            expiresAt: now - 10,
+          },
+          now - 100
+        );
+        store.markEffectsDone(`k_${String(i)}`);
+      }
+      // Zero additional db.prepare() calls across find / findInTx / saveInTx / markEffectsDone!
+      expect(prepareCount).toBe(5);
+
+      const beforeIntervalHit = rawDb
+        .prepare("SELECT COUNT(*) as cnt FROM _onewrite_idempotency")
+        .get() as { cnt: number | bigint };
+      expect(Number(beforeIntervalHit.cnt)).toBe(2);
+
+      // Write #3 hits saveCounter % 3 === 0 -> triggers batch cleanup of both expired rows!
+      store.saveInTx(
+        spiedDb,
+        {
+          compositeKey: "k_fresh",
+          payloadHash: "h",
+          receiptEncoded: "{}",
+          batchEncoded: "{}",
+          effectsDone: true,
+          expiresAt: now + 10_000,
+        },
+        now
+      );
+      expect(prepareCount).toBe(5);
+      const afterIntervalHit = rawDb
+        .prepare("SELECT COUNT(*) as cnt FROM _onewrite_idempotency")
+        .get() as { cnt: number | bigint };
+      expect(Number(afterIntervalHit.cnt)).toBe(1);
     } finally {
       rawDb.close();
     }

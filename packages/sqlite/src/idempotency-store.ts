@@ -1,6 +1,14 @@
 import type { StoredIdempotencyRecord, SyncIdempotencyStore } from "@onewrite/core";
 import { resolveSqliteIdempotencyConfig } from "./config.ts";
-import type { SqliteIdempotencyConfig, SyncSqlDatabase } from "./types.ts";
+import type { SqliteIdempotencyConfig, SyncSqlDatabase, SyncSqlStatement } from "./types.ts";
+
+interface CompiledIdempotencyStatements {
+  readonly select: SyncSqlStatement;
+  readonly cleanupBatch: SyncSqlStatement;
+  readonly deleteExpiredKey: SyncSqlStatement;
+  readonly insert: SyncSqlStatement;
+  readonly markDone: SyncSqlStatement;
+}
 
 interface RawIdempotencyRow {
   readonly composite_key: string;
@@ -52,12 +60,32 @@ export function createSqliteIdempotencyStore<TDb extends SyncSqlDatabase = SyncS
   const insertSql = `INSERT OR IGNORE INTO ${tbl} (composite_key, payload_hash, receipt_encoded, batch_encoded, effects_done, expires_at) VALUES (?, ?, ?, ?, ?, ?)`;
   const markDoneSql = `UPDATE ${tbl} SET effects_done = 1 WHERE composite_key = ?`;
 
+  // 按数据库连接句柄预编译并缓存全部 5 条 Statement，彻底消除写锁热路径上的重复 SQL 解析编译开销
+  const stmtCache = new WeakMap<SyncSqlDatabase, CompiledIdempotencyStatements>();
+  const getStmts = (target: SyncSqlDatabase): CompiledIdempotencyStatements => {
+    let compiled = stmtCache.get(target);
+    if (!compiled) {
+      compiled = {
+        select: target.prepare(selectSql),
+        cleanupBatch: target.prepare(cleanupBatchSql),
+        deleteExpiredKey: target.prepare(deleteExpiredKeySql),
+        insert: target.prepare(insertSql),
+        markDone: target.prepare(markDoneSql),
+      };
+      stmtCache.set(target, compiled);
+    }
+    return compiled;
+  };
+  getStmts(db);
+
+  let saveCounter = 0;
+
   const queryOn = (
     target: SyncSqlDatabase,
     compositeKey: string,
     nowMs: number
   ): StoredIdempotencyRecord | undefined => {
-    const row = target.prepare(selectSql).get(compositeKey, nowMs);
+    const row = getStmts(target).select.get(compositeKey, nowMs);
     return mapRow(row);
   };
 
@@ -75,28 +103,31 @@ export function createSqliteIdempotencyStore<TDb extends SyncSqlDatabase = SyncS
       record: StoredIdempotencyRecord,
       nowMs: number
     ): { readonly inserted: boolean } {
-      if (resolved.expiredCleanupBatchSize > 0) {
-        tx.prepare(cleanupBatchSql).run(nowMs, resolved.expiredCleanupBatchSize);
+      const stmts = getStmts(tx);
+      saveCounter += 1;
+      if (
+        resolved.expiredCleanupBatchSize > 0 &&
+        saveCounter % resolved.expiredCleanupInterval === 0
+      ) {
+        stmts.cleanupBatch.run(nowMs, resolved.expiredCleanupBatchSize);
       }
-      tx.prepare(deleteExpiredKeySql).run(record.compositeKey, nowMs);
+      stmts.deleteExpiredKey.run(record.compositeKey, nowMs);
 
-      const res = tx
-        .prepare(insertSql)
-        .run(
-          record.compositeKey,
-          record.payloadHash,
-          record.receiptEncoded,
-          record.batchEncoded,
-          record.effectsDone ? 1 : 0,
-          record.expiresAt
-        );
+      const res = stmts.insert.run(
+        record.compositeKey,
+        record.payloadHash,
+        record.receiptEncoded,
+        record.batchEncoded,
+        record.effectsDone ? 1 : 0,
+        record.expiresAt
+      );
       return {
         inserted: Number(res.changes) > 0,
       };
     },
 
     markEffectsDone(compositeKey: string): void {
-      db.prepare(markDoneSql).run(compositeKey);
+      getStmts(db).markDone.run(compositeKey);
     },
   };
 }

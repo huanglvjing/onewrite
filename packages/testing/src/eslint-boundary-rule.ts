@@ -3,6 +3,8 @@ export interface OneWriteBoundaryRuleOptions {
   readonly allowedFilePatterns?: readonly string[];
   /** 禁止在业务层直接导入的底层数据库驱动模块名或路径片段 */
   readonly restrictedImports?: readonly string[];
+  /** 禁止在受控仓储外直接调用裸写方法的数据库实例标识符或末端成员名（如 db / this.db / ctx.sqlite） */
+  readonly restrictedObjects?: readonly string[];
   /** 禁止在受控仓储外直接调用的裸数据库写方法名 */
   readonly restrictedWriteMethods?: readonly string[];
 }
@@ -32,6 +34,13 @@ export interface EslintRuleModuleLike {
   create(context: EslintRuleContextLike): Readonly<Record<string, (node: any) => void>>;
 }
 
+interface AstExprLike {
+  readonly type?: string;
+  readonly name?: string;
+  readonly object?: AstExprLike;
+  readonly property?: AstExprLike;
+}
+
 const DEFAULT_ALLOWED_PATTERNS: readonly string[] = [
   "mutators.ts",
   "/mutators/",
@@ -47,6 +56,8 @@ const DEFAULT_RESTRICTED_IMPORTS: readonly string[] = [
   "better-sqlite3",
   "bun:sqlite",
 ];
+
+const DEFAULT_RESTRICTED_OBJECTS: readonly string[] = ["db", "rawDb", "sqlite"];
 
 const DEFAULT_RESTRICTED_METHODS: readonly string[] = ["exec", "prepare"];
 
@@ -73,11 +84,54 @@ function matchesImport(source: string, restricted: readonly string[]): boolean {
   return false;
 }
 
+function formatExprChain(node: AstExprLike | undefined): string {
+  if (!node) {
+    return "";
+  }
+  if (node.type === "ThisExpression") {
+    return "this";
+  }
+  if (node.type === "Identifier" && typeof node.name === "string") {
+    return node.name;
+  }
+  if (node.type === "MemberExpression" && node.property?.type === "Identifier") {
+    const prefix = formatExprChain(node.object);
+    const prop = node.property.name ?? "";
+    return prefix.length > 0 ? `${prefix}.${prop}` : prop;
+  }
+  return "";
+}
+
+function matchRestrictedReceiver(
+  receiver: AstExprLike | undefined,
+  restrictedObjects: ReadonlySet<string>
+): string | null {
+  if (!receiver) {
+    return null;
+  }
+  if (receiver.type === "Identifier" && typeof receiver.name === "string") {
+    return restrictedObjects.has(receiver.name) ? receiver.name : null;
+  }
+  if (
+    receiver.type === "MemberExpression" &&
+    receiver.property?.type === "Identifier" &&
+    typeof receiver.property.name === "string" &&
+    restrictedObjects.has(receiver.property.name)
+  ) {
+    const chain = formatExprChain(receiver);
+    return chain.length > 0 ? chain : receiver.property.name;
+  }
+  return null;
+}
+
 export function createOneWriteBoundaryRule(
   defaults?: OneWriteBoundaryRuleOptions
 ): EslintRuleModuleLike {
   const allowedPatterns = defaults?.allowedFilePatterns ?? DEFAULT_ALLOWED_PATTERNS;
   const restrictedImports = defaults?.restrictedImports ?? DEFAULT_RESTRICTED_IMPORTS;
+  const restrictedObjects = new Set<string>(
+    defaults?.restrictedObjects ?? DEFAULT_RESTRICTED_OBJECTS
+  );
   const restrictedMethods = new Set<string>(
     defaults?.restrictedWriteMethods ?? DEFAULT_RESTRICTED_METHODS
   );
@@ -117,29 +171,19 @@ export function createOneWriteBoundaryRule(
           }
         },
 
-        CallExpression(node: {
-          readonly callee?: {
-            readonly type?: string;
-            readonly object?: { readonly type?: string; readonly name?: string };
-            readonly property?: { readonly type?: string; readonly name?: string };
-          };
-        }): void {
+        CallExpression(node: { readonly callee?: AstExprLike }): void {
           const callee = node.callee;
-          if (
-            callee?.type === "MemberExpression" &&
-            callee.object?.type === "Identifier" &&
-            callee.property?.type === "Identifier"
-          ) {
-            const objName = callee.object.name ?? "";
+          if (callee?.type === "MemberExpression" && callee.property?.type === "Identifier") {
             const methodName = callee.property.name ?? "";
-            if (
-              (objName === "db" || objName === "rawDb" || objName === "sqlite") &&
-              restrictedMethods.has(methodName)
-            ) {
+            if (!restrictedMethods.has(methodName)) {
+              return;
+            }
+            const matchedReceiver = matchRestrictedReceiver(callee.object, restrictedObjects);
+            if (matchedReceiver !== null) {
               context.report({
                 node,
                 messageId: "restrictedRawWriteCall",
-                data: { obj: objName, method: methodName },
+                data: { obj: matchedReceiver, method: methodName },
               });
             }
           }

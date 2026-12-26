@@ -164,6 +164,7 @@ export async function runTestingPackageDemo() {
 | :--- | :--- |
 | `allowedFilePatterns` | `["mutators.ts", "/mutators/", "/migrations/", "/db/", ".test.ts", ".test.tsx", ".spec.ts"]` |
 | `restrictedImports` | `["node:sqlite", "better-sqlite3", "bun:sqlite"]` |
+| `restrictedObjects` | `["db", "rawDb", "sqlite"]` (matches both top-level identifiers and member chains such as `this.db` or `ctx.sqlite`) |
 | `restrictedWriteMethods` | `["exec", "prepare"]` |
 
 ## Links

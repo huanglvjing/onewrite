@@ -904,4 +904,86 @@ describe("@onewrite/core public surface, nested invoke, pin TOCTOU, RingBuffer &
     expect(receipt.seq).toBe(1);
     expect(store.get("cjs_1")?.val).toBe("from_cjs");
   });
+
+  it("evicts idle multi-tenant stream coalescers after cooldown and seamlessly recreates them on subsequent writes", async () => {
+    const clock = new VirtualCoreClock();
+    const store = new Map<string, { val: string; ver: number }>();
+    const Res = defineResource("tenant_item", { serializeKey: (id: string) => id });
+
+    const createMutators = (_tx: Map<string, { val: string; ver: number }>, journal: FactJournal) => ({
+      put: trackMutator(journal, {
+        run: (id: string) => {
+          store.set(id, { val: "ok", ver: 1 });
+          return id;
+        },
+        record: ([id]) => ({ kind: "touch", resource: Res, key: id, op: "create" }),
+      }),
+    });
+    type TEnv = OneWriteEnv<
+      ReturnType<typeof createMutators>,
+      Map<string, { val: string; ver: number }>,
+      BaseActor
+    >;
+
+    const immediateModesRan: string[] = [];
+    const ow = createOneWrite({
+      driver: {
+        runTransaction: (fn) => fn(store, (sp) => sp(store)),
+        createMutators,
+      },
+      env: clock,
+      effectRules: [
+        defineEffectRule<TEnv>()({
+          id: "eff:normal-only",
+          watch: [Res],
+          delivery: { mode: "immediate" },
+          skipInModes: ["migration"],
+          run: (_b, meta) => {
+            immediateModesRan.push(meta?.mode ?? "unknown");
+          },
+        }),
+      ],
+      actions: {
+        put: defineAction<TEnv>()({
+          access: "authenticated",
+          input: z.object({ id: z.string() }),
+          run: (ctx, input) => ctx.mutators.put(input.id),
+        }),
+      },
+    });
+
+    const receivedScopes: string[] = [];
+    ow.subscribe((pkt) => {
+      receivedScopes.push(pkt.scopeId);
+    });
+
+    // Wave 1: 80 distinct tenant scopes write concurrently -> 80 stream coalescers created
+    for (let i = 0; i < 80; i++) {
+      await ow.actions.put(
+        { id: `item_${String(i)}` },
+        {
+          actor: { id: "u1", role: "member", scopeId: `tenant_${String(i)}` },
+          mode: i % 2 === 0 ? "normal" : "migration",
+        }
+      );
+    }
+    await Promise.resolve();
+    expect(receivedScopes).toHaveLength(80);
+    // Precompiled mode plan skipped immediate effect in migration mode (40 normal vs 40 migration)
+    expect(immediateModesRan).toHaveLength(40);
+
+    // Advance past 16ms cooldown window so all 80 scope coalescers settle and self-evict via onIdle
+    clock.advance(25);
+    await Promise.resolve();
+
+    // Wave 2: Writing again to an evicted tenant scope cleanly recreates its coalescer and delivers
+    await ow.actions.put(
+      { id: "item_wave2" },
+      { actor: { id: "u1", role: "member", scopeId: "tenant_0" }, mode: "test" }
+    );
+    await ow.drain();
+    expect(receivedScopes).toHaveLength(81);
+    expect(receivedScopes.at(-1)).toBe("tenant_0");
+    expect(immediateModesRan.at(-1)).toBe("test");
+  });
 });

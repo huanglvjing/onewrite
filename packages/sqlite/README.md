@@ -156,7 +156,8 @@ export async function runSqlitePackageDemo() {
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `tableName` | `"_onewrite_idempotency"` | SQLite table name created automatically if absent (`/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/`). |
-| `expiredCleanupBatchSize` | `32` | Maximum expired rows pruned per write via `WHERE rowid IN (SELECT rowid ... LIMIT ?)` (`0` disables automatic batch pruning). |
+| `expiredCleanupBatchSize` | `32` | Maximum expired rows pruned per cleanup pass via `WHERE rowid IN (SELECT rowid ... LIMIT ?)` (`0` disables automatic batch pruning). |
+| `expiredCleanupInterval` | `1` | Run batch expired-row pruning every `N` writes (integer `>= 1`; set e.g. `32` on hot write loops to amortize range deletes while precompiled SQLite statements remain cached per connection). |
 
 ---
 

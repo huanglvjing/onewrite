@@ -142,6 +142,32 @@ export function createOneWrite<
     actionNameByBlueprint.set(bp, name);
   }
 
+  // 启动期按 ExecutionMode 预编译精确账本保真谓词与即时副作用存在位，使每次写操作热路径降为 O(1) 查表零分配
+  const allModes: readonly ExecutionMode[] = ["normal", "migration", "test"];
+  const compiledModePlans = new Map<
+    ExecutionMode,
+    {
+      readonly allowSummary: (resName: string) => boolean;
+      readonly hasImmediateRules: boolean;
+    }
+  >();
+  for (const m of allModes) {
+    const exactRequired = new Set<string>();
+    for (const r of atomicRules) {
+      if (!r.skipInModes?.includes(m) && !r.allowBulkSummary) {
+        for (const watched of r.watch) {
+          exactRequired.add(watched.name);
+        }
+      }
+    }
+    compiledModePlans.set(m, {
+      allowSummary: (resName: string): boolean => !exactRequired.has(resName),
+      hasImmediateRules: effectRules.some(
+        (r) => r.delivery.mode === "immediate" && !r.skipInModes?.includes(m)
+      ),
+    });
+  }
+
   const epoch = env.randomUUID();
   let committedSeq = 0;
   let systemState: SystemState = "normal";
@@ -159,7 +185,7 @@ export function createOneWrite<
   const getOrCreateStreamCoalescer = (targetScopeId: string): BatchCoalescer<CommittedBatchImpl> => {
     let coalescer = streamCoalescersByScope.get(targetScopeId);
     if (!coalescer) {
-      coalescer = new BatchCoalescer<CommittedBatchImpl>(
+      const created = new BatchCoalescer<CommittedBatchImpl>(
         limits.defaultCoalesceWindowMs,
         env,
         mergeCommittedBatches,
@@ -182,9 +208,15 @@ export function createOneWrite<
               config.observer?.onSubscriberError?.({ error: subErr, packet });
             }
           }
+        },
+        () => {
+          if (streamCoalescersByScope.get(targetScopeId) === created) {
+            streamCoalescersByScope.delete(targetScopeId);
+          }
         }
       );
-      streamCoalescersByScope.set(targetScopeId, coalescer);
+      streamCoalescersByScope.set(targetScopeId, created);
+      coalescer = created;
     }
     return coalescer;
   };
@@ -467,24 +499,15 @@ export function createOneWrite<
           pins = prepOut.pins;
         }
 
-        // 按资源粒度判定是否允许超阈值降级为批量摘要：仅当存在监听该资源且未开启 allowBulkSummary 的活跃规则时禁止降级
-        const exactRequiredRes = new Set<string>();
-        for (const r of atomicRules) {
-          if (!r.skipInModes?.includes(mode) && !r.allowBulkSummary) {
-            for (const watched of r.watch) {
-              exactRequiredRes.add(watched.name);
-            }
-          }
-        }
+        // 直接读取启动期预编译好的按模式规则策略（零 Set 分配、零规则数组遍历）
+        const modePlan = compiledModePlans.get(mode)!;
         const journal = new TransactionJournal(
           limits.maxExactFactsPerTx,
-          (resName) => !exactRequiredRes.has(resName),
+          modePlan.allowSummary,
           ensureResourceRegistered
         );
 
-        const hasImmediateRulesConfigured = effectRules.some(
-          (r) => r.delivery.mode === "immediate" && !r.skipInModes?.includes(mode)
-        );
+        const hasImmediateRulesConfigured = modePlan.hasImmediateRules;
 
         let txReplayHit: StoredIdempotencyRecord | undefined;
         let committedBatch: CommittedBatchImpl | null = null;

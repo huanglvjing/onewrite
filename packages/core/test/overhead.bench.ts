@@ -8,14 +8,15 @@ import {
   type BaseActor,
   type FactJournal,
   type OneWriteEnv,
-} from "../src/index.ts";
+} from "../dist/index.js";
 
 const BenchRes = defineResource("bench", { serializeKey: (id: string) => id });
+const bindMutator = trackMutator;
 
 let counter = 0;
 function makeBenchMutators(_tx: null, journal: FactJournal) {
   return {
-    inc: trackMutator(journal, {
+    inc: bindMutator(journal, {
       run: (_id: string) => {
         counter += 1;
         return counter;

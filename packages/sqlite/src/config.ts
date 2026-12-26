@@ -9,6 +9,7 @@ import type {
 export const SQL_IDENTIFIER_REGEX: RegExp = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 export const DEFAULT_IDEMPOTENCY_TABLE = "_onewrite_idempotency";
 export const DEFAULT_EXPIRED_CLEANUP_BATCH_SIZE = 32;
+const DEFAULT_EXPIRED_CLEANUP_INTERVAL = 1;
 export const DEFAULT_SAVEPOINT_PREFIX = "ow_sp_";
 export const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 export const DEFAULT_ENFORCE_WAL_MODE = true;
@@ -59,8 +60,17 @@ export function resolveSqliteIdempotencyConfig(
       `SqliteIdempotencyConfig.expiredCleanupBatchSize must be an integer >= 0, got ${String(expiredCleanupBatchSize)}.`
     );
   }
+  const expiredCleanupInterval =
+    config?.expiredCleanupInterval ?? DEFAULT_EXPIRED_CLEANUP_INTERVAL;
+  if (!Number.isInteger(expiredCleanupInterval) || expiredCleanupInterval < 1) {
+    throw new OneWriteError(
+      "INVALID_CONFIG",
+      `SqliteIdempotencyConfig.expiredCleanupInterval must be an integer >= 1, got ${String(expiredCleanupInterval)}.`
+    );
+  }
   return {
     tableName,
     expiredCleanupBatchSize,
+    expiredCleanupInterval,
   };
 }

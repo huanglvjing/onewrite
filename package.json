@@ -25,7 +25,7 @@
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "bench": "vitest bench --run",
+    "bench": "pnpm run build && vitest bench --run",
     "knip": "knip --strict",
     "pubcheck": "pnpm -r --filter './packages/*' exec publint && pnpm -r --filter './packages/*' exec attw --pack . --profile esm-only",
     "size": "size-limit",
@@ -34,8 +34,10 @@
     "ci:publish": "pnpm run check:release && changeset publish",
     "release:local": "pnpm run check:release && npm_config_registry=https://registry.npmjs.org/ pnpm exec changeset publish && git push --follow-tags",
     "docs:llms": "node scripts/build-llms-full.mjs",
+    "docs:verify": "node scripts/verify-docs.mjs",
+    "build:demo": "pnpm --filter @onewrite-examples/virtual-grid-board run build",
     "check:dev": "pnpm run build && pnpm run typecheck && pnpm run lint:dev && pnpm run test",
-    "check:release": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run test:coverage && pnpm run pubcheck && pnpm run size"
+    "check:release": "pnpm run build && pnpm run build:demo && pnpm run typecheck && pnpm run lint && pnpm run knip && pnpm run docs:verify && pnpm run test:coverage && pnpm run pubcheck && pnpm run size"
   },
   "size-limit": [
     {

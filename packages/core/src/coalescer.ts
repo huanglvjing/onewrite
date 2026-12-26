@@ -5,6 +5,7 @@ export class BatchCoalescer<TBatch> {
   readonly #env: RuntimeEnvironment;
   readonly #mergeFn: (accumulated: TBatch, incoming: TBatch) => TBatch;
   readonly #deliverFn: (batch: TBatch) => Promise<void>;
+  readonly #onIdleFn: (() => void) | undefined;
 
   #cooldownTimer: unknown = null;
   #pendingBatch: TBatch | null = null;
@@ -14,12 +15,14 @@ export class BatchCoalescer<TBatch> {
     windowMs: number,
     env: RuntimeEnvironment,
     merge: (accumulated: TBatch, incoming: TBatch) => TBatch,
-    deliver: (batch: TBatch) => Promise<void>
+    deliver: (batch: TBatch) => Promise<void>,
+    onIdle?: () => void
   ) {
     this.#windowMs = windowMs;
     this.#env = env;
     this.#mergeFn = merge;
     this.#deliverFn = deliver;
+    this.#onIdleFn = onIdle;
   }
 
   push(batch: TBatch): void {
@@ -45,6 +48,17 @@ export class BatchCoalescer<TBatch> {
     while (this.#inflightDeliveries.size > 0) {
       await Promise.all([...this.#inflightDeliveries]);
     }
+    this.#notifyIfIdle();
+  }
+
+  #notifyIfIdle(): void {
+    if (
+      this.#cooldownTimer === null &&
+      this.#pendingBatch === null &&
+      this.#inflightDeliveries.size === 0
+    ) {
+      this.#onIdleFn?.();
+    }
   }
 
   #startCooldown(): void {
@@ -56,6 +70,7 @@ export class BatchCoalescer<TBatch> {
         this.#startCooldown();
       } else {
         this.#cooldownTimer = null;
+        this.#notifyIfIdle();
       }
     }, this.#windowMs);
   }
@@ -78,6 +93,7 @@ export class BatchCoalescer<TBatch> {
       void this.#safeDeliver(batch).finally(() => {
         this.#inflightDeliveries.delete(gate);
         resolveGate();
+        this.#notifyIfIdle();
       });
     });
   }
@@ -85,6 +101,7 @@ export class BatchCoalescer<TBatch> {
   #dispatchNow(batch: TBatch): void {
     const p = this.#safeDeliver(batch).finally(() => {
       this.#inflightDeliveries.delete(p);
+      this.#notifyIfIdle();
     });
     this.#inflightDeliveries.add(p);
   }

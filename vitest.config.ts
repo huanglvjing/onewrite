@@ -15,6 +15,9 @@ export default defineConfig({
             "examples/desktop-doc-workspace/test/**/*.test.ts",
             "examples/readme-snippets/test/**/*.test.ts",
           ],
+          benchmark: {
+            include: ["packages/*/test/**/*.bench.ts"],
+          },
           typecheck: {
             enabled: true,
             tsconfig: "./packages/core/tsconfig.test.json",
@@ -32,6 +35,9 @@ export default defineConfig({
             "examples/virtual-grid-board/test/**/*.test.{ts,tsx}",
             "examples/readme-snippets/test/**/*.test.tsx",
           ],
+          benchmark: {
+            include: [],
+          },
         },
       },
     ],

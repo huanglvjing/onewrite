@@ -1487,7 +1487,8 @@ Key exported TypeScript types include `OneWriteEnv`, `OneWriteConfig`, `OneWrite
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `tableName` | `"_onewrite_idempotency"` | SQLite table name created automatically if absent (`/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/`). |
-| `expiredCleanupBatchSize` | `32` | Maximum expired rows pruned per write via `WHERE rowid IN (SELECT rowid ... LIMIT ?)` (`0` disables automatic batch pruning). |
+| `expiredCleanupBatchSize` | `32` | Maximum expired rows pruned per cleanup pass via `WHERE rowid IN (SELECT rowid ... LIMIT ?)` (`0` disables automatic batch pruning). |
+| `expiredCleanupInterval` | `1` | Run batch expired-row pruning every `N` writes (integer `>= 1`; set e.g. `32` on hot write loops to amortize range deletes while precompiled SQLite statements remain cached per connection). |
 
 ---
 
@@ -1538,6 +1539,7 @@ Key exported TypeScript types include `OneWriteEnv`, `OneWriteConfig`, `OneWrite
 | :--- | :--- |
 | `allowedFilePatterns` | `["mutators.ts", "/mutators/", "/migrations/", "/db/", ".test.ts", ".test.tsx", ".spec.ts"]` |
 | `restrictedImports` | `["node:sqlite", "better-sqlite3", "bun:sqlite"]` |
+| `restrictedObjects` | `["db", "rawDb", "sqlite"]` (matches both top-level identifiers and member chains such as `this.db` or `ctx.sqlite`) |
 | `restrictedWriteMethods` | `["exec", "prepare"]` |
 
 ## Links
@@ -1554,8 +1556,8 @@ Key exported TypeScript types include `OneWriteEnv`, `OneWriteConfig`, `OneWrite
 
 | Export | Kind | Description |
 | :--- | :--- | :--- |
-| `createReconcilerStore(options?)` | Function | Create a `ReconcilerStore` instance with optional `config` and `env`. |
-| `ReconcilerStore` | Class | Flyweight store (`subscribeField`, `getFieldSnapshot`, `syncServerSnapshot`, `editField`, `compositionStartField`, `compositionEndField`, `focusField`, `blurField`, `flushField`, `acceptRemoteField`, `forceOverwriteField`, `resolveConflictField`, `subscribeSummary`, `getSummary`, `listPendingEntries`, `clearScope`, `activeMachineCount`). |
+| `createReconcilerStore(options?)` | Function | Create a `ReconcilerStore` instance with optional `config`, `env`, `observer` (`ReconcilerObserver`), and row-level batch patch handler `onSaveEntityPatch`. |
+| `ReconcilerStore` | Class | Flyweight store (`subscribeField`, `getFieldSnapshot`, `syncServerSnapshot`, `editField`, `compositionStartField`, `compositionEndField`, `focusField`, `blurField`, `detachFieldView`, `flushField`, `acceptRemoteField`, `forceOverwriteField`, `resolveConflictField`, `subscribeSummary`, `getSummary`, `listPendingEntries`, `inspectActiveFields`, `clearScope`, `activeMachineCount`). |
 | `buildFieldCompositeKey(entityKey, fieldName?)` | Function | Build the composite field key (`${entityKey}\u0000${fieldName}`, defaulting `fieldName` to `"value"`). |
 | `FieldStateMachine` | Class | Underlying single-field E1–E12 state machine class. |
 | `createWatermarkTracker(options?)` | Function | Create a `WatermarkTracker` instance for monotonic `{ epoch, seq }` read watermarks. |

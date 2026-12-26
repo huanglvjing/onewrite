@@ -366,13 +366,33 @@ describe("@onewrite/testing suite: TEMP TRIGGER physical auditor, FakeClock, Cat
     ];
 
     const routeErrors = linter.verify(
-      `import { DatabaseSync } from "node:sqlite";\ndb.prepare("UPDATE docs SET title = 'x'");`,
+      `import { DatabaseSync } from "node:sqlite";\ndb.prepare("UPDATE docs SET title = 'x'");\nthis.db.prepare("DELETE FROM docs");\napp.ctx.sqlite.exec("DROP TABLE docs");`,
       flatConfig as any,
       { filename: "src/routes/docs.ts" }
     );
-    expect(routeErrors).toHaveLength(2);
+    expect(routeErrors).toHaveLength(4);
     expect(routeErrors[0]?.message).toContain("trackMutator()");
     expect(routeErrors[1]?.message).toContain("db.prepare()");
+    expect(routeErrors[2]?.message).toContain("this.db.prepare()");
+    expect(routeErrors[3]?.message).toContain("app.ctx.sqlite.exec()");
+
+    const customOrmRule = createOneWriteBoundaryRule({
+      restrictedObjects: ["drizzleDb"],
+      restrictedWriteMethods: ["insert", "update", "delete"],
+    });
+    const ormErrors = linter.verify(
+      `this.drizzleDb.delete(usersTable);\nsafeService.list();`,
+      [
+        {
+          files: ["**/*.ts"],
+          plugins: { onewrite: { rules: { boundary: customOrmRule } } },
+          rules: { "onewrite/boundary": "error" as const },
+        },
+      ] as any,
+      { filename: "src/routes/users.ts" }
+    );
+    expect(ormErrors).toHaveLength(1);
+    expect(ormErrors[0]?.message).toContain("this.drizzleDb.delete()");
 
     const mutatorErrors = linter.verify(
       `import { DatabaseSync } from "node:sqlite";\ndb.prepare("UPDATE docs SET title = 'x'");`,

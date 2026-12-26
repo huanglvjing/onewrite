@@ -542,4 +542,144 @@ describe("EntityCoordinator multi-field row serialization & flyweight scaling", 
     await Promise.all([f1, f1Dup, f2]);
     store.clearScope("row:ime_queue");
   });
+
+  it("coalesces multi-column row edits into 1 atomic onSaveEntityPatch, projects per-field remoteValues conflicts, and triggers ReconcilerObserver safely", async () => {
+    const conflicts: Array<{ entityKey: string; fieldName: string; remoteVal: unknown }> = [];
+    const saveErrors: Array<{ fieldName: string; attempts: number; willRetry: boolean }> = [];
+    const patchCalls: Array<{
+      entityKey: string;
+      patches: Readonly<Record<string, unknown>>;
+      expectedVersion: number;
+    }> = [];
+
+    let patchBehavior: "normalize_ok" | "partial_conflict" | "transient_then_fatal" =
+      "normalize_ok";
+
+    const store = createReconcilerStore({
+      config: { defaultMaxRetries: 1, defaultRetryBaseMs: 10, defaultRetryMaxMs: 20 },
+      observer: {
+        onConflict: (ev) => {
+          conflicts.push({
+            entityKey: ev.entityKey,
+            fieldName: ev.fieldName,
+            remoteVal: ev.conflict.remoteValue,
+          });
+          throw new Error("Telemetry bug inside onConflict must be isolated");
+        },
+        onSaveError: (ev) => {
+          saveErrors.push({
+            fieldName: ev.fieldName,
+            attempts: ev.attempts,
+            willRetry: ev.willRetry,
+          });
+          throw new Error("Telemetry bug inside onSaveError must be isolated");
+        },
+      },
+      onSaveEntityPatch: async (params) => {
+        patchCalls.push({
+          entityKey: params.entityKey,
+          patches: params.patches,
+          expectedVersion: params.expectedVersion,
+        });
+        if (patchBehavior === "normalize_ok") {
+          return {
+            newVersion: params.expectedVersion + 1,
+            savedValues:
+              typeof params.patches.title === "string"
+                ? { title: params.patches.title.trim() }
+                : undefined,
+          };
+        }
+        if (patchBehavior === "partial_conflict") {
+          // Next rebase call succeeds!
+          patchBehavior = "normalize_ok";
+          throw {
+            code: "REVISION_CONFLICT",
+            remoteVersion: params.expectedVersion + 1,
+            remoteValues: {
+              title: "ColleagueTitle", // diverged from base "TrimmedTitle" -> conflict on title!
+              note: "InitNote", // matches base "InitNote" -> automatic rebase on note!
+            },
+          };
+        }
+        throw { code: "FORBIDDEN", status: 403 };
+      },
+    });
+
+    const makeCol = (
+      fieldName: string,
+      serverValue: string,
+      serverVersion: number
+    ): FieldRegistrationOptions<string> => ({
+      entityKey: "row:batch1",
+      fieldName,
+      serverValue,
+      serverVersion,
+      onSave: async (p) => ({ newVersion: p.expectedVersion + 1 }),
+    });
+
+    const titleV1 = makeCol("title", "InitTitle", 1);
+    const ownerV1 = makeCol("owner", "Alice", 1);
+    const statusV1 = makeCol("status", "Todo", 1);
+
+    // Activate statusV1 (sibling untouched during batch 1) by focusing it so we can verify sibling version fast-forward + inspectActiveFields
+    store.focusField(statusV1);
+    store.editField(titleV1, "  TrimmedTitle  ");
+    store.editField(ownerV1, "Bob");
+
+    expect(store.inspectActiveFields("row:batch1")).toHaveLength(3);
+    expect(store.inspectActiveFields("other:")).toHaveLength(0);
+
+    // Synchronous multi-column flush coalesces into 1 single atomic onSaveEntityPatch call!
+    await Promise.all([store.flushField(titleV1), store.flushField(ownerV1)]);
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]).toEqual({
+      entityKey: "row:batch1",
+      patches: { title: "  TrimmedTitle  ", owner: "Bob" },
+      expectedVersion: 1,
+    });
+    // untouched sibling statusV1 fast-forwarded to version 2!
+    expect(store.getFieldSnapshot("row:batch1\u0000status")?.baseVersion).toBe(2);
+    store.blurField(statusV1);
+
+    // Phase 2: Partial row conflict — edit both title and note at v2; title conflicts while note auto-rebases and saves!
+    patchBehavior = "partial_conflict";
+    const titleV2 = makeCol("title", "TrimmedTitle", 2);
+    const noteV2 = makeCol("note", "InitNote", 2);
+    store.editField(titleV2, "MyConflictingTitle");
+    store.editField(noteV2, "MyCleanNote");
+
+    await Promise.all([store.flushField(titleV2), store.flushField(noteV2)]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Call #2 failed with partial conflict (v2 -> remote v3); Call #3 automatically rebased & saved ONLY `note` at expectedVersion=3!
+    expect(patchCalls).toHaveLength(3);
+    expect(patchCalls[1]?.patches).toEqual({
+      title: "MyConflictingTitle",
+      note: "MyCleanNote",
+    });
+    expect(patchCalls[2]).toEqual({
+      entityKey: "row:batch1",
+      patches: { note: "MyCleanNote" },
+      expectedVersion: 3,
+    });
+
+    // title is in conflict state (observer.onConflict recorded it despite throwing!), while note is clean!
+    expect(store.getFieldSnapshot("row:batch1\u0000title")?.conflict?.remoteValue).toBe(
+      "ColleagueTitle"
+    );
+    expect(store.getFieldSnapshot("row:batch1\u0000note")).toBeNull();
+    expect(conflicts).toEqual([
+      { entityKey: "row:batch1", fieldName: "title", remoteVal: "ColleagueTitle" },
+    ]);
+
+    // Phase 3: Non-retryable error triggers observer.onSaveError(willRetry: false)
+    patchBehavior = "transient_then_fatal";
+    const ownerV4 = makeCol("owner", "Bob", 4);
+    store.editField(ownerV4, "Charlie");
+    await store.flushField(ownerV4);
+    expect(saveErrors).toEqual([{ fieldName: "owner", attempts: 1, willRetry: false }]);
+    store.clearScope("row:batch1");
+  });
 });
